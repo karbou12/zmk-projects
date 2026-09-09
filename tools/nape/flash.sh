@@ -3,6 +3,11 @@
 SHIELD=nape
 DIR_NONAME="/Volumes/NO NAME"
 DIR_XIAO="/Volumes/XIAO-SENSE"
+IS_ZMK_VER_LTE_0_3=false
+
+if [[ "${IS_ZMK_VER_LTE_0_3}" == "true" ]]; then
+    SHIELD="${SHIELD}_0.3"
+fi
 
 seconds=10
 while [ ${seconds} -gt 0 ]; do
