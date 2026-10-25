@@ -60,24 +60,31 @@ if [ "$DO_UPDATE" = true ]; then
     echo "Analyzing west.yml..."
 fi
 
-MODULES_RAW=$(python3 -c "
+MODULES_RAW=$(python3 - "${WEST_YML}" <<'PY'
+import sys
 import yaml
-with open('${WEST_YML}', 'r') as f:
-    data = yaml.safe_load(f) or {}
-    projects = data.get('manifest', {}).get('projects', [])
-    remotes = {r['name']: r.get('url-base', '') for r in data.get('manifest', {}).get('remotes', [])}
 
-    for p in projects:
-        name = p.get('name')
-        if name in ['zmk', 'zephyr']:
-            continue
-        remote_name = p.get('remote')
-        url = p.get('url', '')
-        if remote_name in remotes and not url:
-            url = f\"{remotes[remote_name]}/{name}\"
-        rev = p.get('revision', 'main')
-        print(f\"{name},{url},{rev}\")
-" 2>/dev/null || true)
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = yaml.safe_load(f) or {}
+manifest = data.get("manifest", {})
+projects = manifest.get("projects", [])
+remotes = {
+    remote["name"]: remote.get("url-base", "")
+    for remote in manifest.get("remotes", [])
+}
+
+for project in projects:
+    name = project.get("name")
+    if name in ("zmk", "zephyr"):
+        continue
+    remote_name = project.get("remote")
+    url = project.get("url", "")
+    if remote_name in remotes and not url:
+        url = f"{remotes[remote_name]}/{name}"
+    revision = project.get("revision", "main")
+    print(f"{name},{url},{revision}")
+PY
+)
 
 EXTRA_MODS_STR=""
 mkdir -p "${MODULES_DIR}"
@@ -125,20 +132,42 @@ print(f'{url}\t{project["revision"]}')
 PY
 )
 
+HAS_ZEPHYR=$(python3 - "${WEST_YML}" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    manifest = yaml.safe_load(f).get("manifest", {})
+
+projects = manifest.get("projects", [])
+print("true" if any(project.get("name") == "zephyr" for project in projects) else "false")
+PY
+)
+
 IFS=$'\t' read -r ZMK_URL ZMK_REVISION <<< "${ZMK_PROJECT}"
 
 if [ "$DO_UPDATE" = true ]; then
     echo "Update workspace ZMK to ${ZMK_REVISION}..."
     git -C "${ZMK_DIR}" fetch "${ZMK_URL}" "${ZMK_REVISION}"
     git -C "${ZMK_DIR}" checkout --detach FETCH_HEAD
-fi
 
-echo "Update manifest path..."
-west config manifest.path "${CONFIG_NAME}"
+    # to updaate zmk
+    west config manifest.path app
+    west update
+    west zephyr-export
 
-if [ "$DO_UPDATE" = true ]; then
-    echo "Update Zephyr..."
-    west update zephyr
+    if [ "${HAS_ZEPHYR}" = "true" ]; then
+        echo "Update manifest path and Zephyr..."
+        west config manifest.path "${CONFIG_NAME}"
+        # west update --group-filter="-dev"
+        west update zephyr
+        west zephyr-export
+
+        # revert manifest.path
+        west config manifest.path app
+    else
+        echo "Skip Zephyr update: no zephyr project in west.yml"
+    fi
 else
     echo "Skip west update"
 fi
@@ -155,51 +184,80 @@ else
     echo "Not found SDK_VERSION. Build with default envirionment"
 fi
 
-EXTRA_MODULES_ARG=""
-if [ -n "${EXTRA_MODS_STR}" ]; then
-    EXTRA_MODULES_ARG="-DZMK_EXTRA_MODULES=${EXTRA_MODS_STR}"
-fi
-
 echo "Read build target from build.yaml..."
-BUILD_MATRIX=$(python3 -c "
+BUILD_COMMANDS=$(python3 - "${BUILD_YAML_PATH}" "${BOARD_DIR}" "${CONFIG_DIR}" "${EXTRA_MODS_STR}" "${ZMK_DIR}/zephyr" <<'PY'
+import shlex
+import sys
+
 import yaml
-with open('${BUILD_YAML_PATH}', 'r') as f:
+
+build_yaml, board_dir, config_dir, extra_modules, zephyr_base = sys.argv[1:]
+with open(build_yaml, encoding="utf-8") as f:
     content = yaml.safe_load(f) or {}
-    include_list = content.get('include', [])
-    for item in include_list:
-        board = item.get('board', '')
-        shield = item.get('shield', '')
-        snippet = item.get('snippet', '')
-        c_args = item.get('cmake-args', '')
-        if isinstance(c_args, list):
-            c_args = ' '.join(c_args)
-        if board:
-            print(f\"{board},{shield},{snippet},{c_args}\")
-" 2>/dev/null || true)
 
-if [ -z "${BUILD_MATRIX}" ]; then
-    echo "[ERROR] Not found build target"
-    exit 1
-fi
+include_list = content.get("include", [])
+if not isinstance(include_list, list):
+    raise SystemExit("[ERROR] build.yaml 'include' must be a list")
 
-while IFS=',' read -r tgt_board tgt_shield tgt_snippet tgt_c_args; do
-    [ -z "${tgt_board}" ] && continue
+targets = [item for item in include_list if item.get("board")]
+if not targets:
+    raise SystemExit("[ERROR] Not found build target")
 
-    echo "Building: Board=[${tgt_board}] / Shield=[${tgt_shield}] / Snippet=[${tgt_snippet}]"
+for item in targets:
+    board = item["board"]
+    shield = item.get("shield") or ""
+    snippet = item.get("snippet") or ""
+    cmake_args = item.get("cmake-args") or []
 
-    SHIELD_FIRST_NAME=${tgt_shield%% *}
-    OUTPUT_DIR_NAME="${SHIELD_FIRST_NAME:-$tgt_board}"
-    DIR_ARG="-d build/${OUTPUT_DIR_NAME}"
+    if isinstance(cmake_args, str):
+        cmake_args = shlex.split(cmake_args)
+    elif not isinstance(cmake_args, list) or not all(
+        isinstance(arg, str) for arg in cmake_args
+    ):
+        raise SystemExit(
+            "[ERROR] build.yaml 'cmake-args' must be a string or a list of strings"
+        )
 
-    BUILD_CMD="west build -p always ${DIR_ARG} -b ${tgt_board} -S ${tgt_snippet}"
+    output_dir = shield.split()[0] if shield else board
+    print(
+        shlex.join(
+            [
+                "printf",
+                "%s\\n",
+                f"Building: Board=[{board}] / Shield=[{shield}] / Snippet=[{snippet}]",
+            ]
+        )
+    )
+    command = [
+        "west",
+        "build",
+        "-p",
+        "always",
+        "-d",
+        f"build/{output_dir}",
+        "-b",
+        board,
+    ]
+    if snippet:
+        command.extend(["-S", snippet])
 
-    SHIELD_ARG=""
-    if [ -n "${tgt_shield}" ]; then
-        SHIELD_ARG="-DSHIELD=\"${tgt_shield}\""
-    fi
+    command.extend(
+        [
+            "--",
+            f"-DBOARD_ROOT={board_dir}",
+            f"-DSNIPPET_ROOT={board_dir}",
+            f"-DSHIELD={shield}",
+            f"-DZMK_CONFIG={config_dir}",
+            *cmake_args,
+        ]
+    )
+    if extra_modules:
+        command.append(f"-DZMK_EXTRA_MODULES={extra_modules}")
 
-    ${BUILD_CMD} -- -DBOARD_ROOT="${BOARD_DIR}" -DSHIELD="${tgt_shield}" -DZMK_CONFIG="${CONFIG_DIR}" ${tgt_c_args} ${EXTRA_MODULES_ARG}
+    print(shlex.join(command))
+PY
+)
 
-done <<< "${BUILD_MATRIX}"
+eval "${BUILD_COMMANDS}"
 
 echo "Completed"
