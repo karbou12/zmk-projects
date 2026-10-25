@@ -60,7 +60,8 @@ if [ "$DO_UPDATE" = true ]; then
     echo "Analyzing west.yml..."
 fi
 
-MODULES_RAW=$(python3 - "${WEST_YML}" <<'PY'
+read_manifest_projects() {
+python3 - "$1" <<'PY'
 import sys
 import yaml
 
@@ -68,6 +69,7 @@ with open(sys.argv[1], encoding="utf-8") as f:
     data = yaml.safe_load(f) or {}
 manifest = data.get("manifest", {})
 projects = manifest.get("projects", [])
+defaults = manifest.get("defaults", {})
 remotes = {
     remote["name"]: remote.get("url-base", "")
     for remote in manifest.get("remotes", [])
@@ -77,20 +79,48 @@ for project in projects:
     name = project.get("name")
     if name in ("zmk", "zephyr"):
         continue
-    remote_name = project.get("remote")
-    url = project.get("url", "")
-    if remote_name in remotes and not url:
-        url = f"{remotes[remote_name]}/{name}"
-    revision = project.get("revision", "main")
-    print(f"{name},{url},{revision}")
+    url = project.get("url")
+    if not url:
+        remote_name = project.get("remote", defaults.get("remote"))
+        remote_url = remotes.get(remote_name)
+        if not remote_url:
+            raise SystemExit(
+                f"[ERROR] Cannot resolve remote for project '{name}' in {sys.argv[1]}"
+            )
+        repo_path = project.get("repo-path", name)
+        url = f"{remote_url}/{repo_path}"
+    revision = project.get("revision", defaults.get("revision", "main"))
+    should_import = "true" if project.get("import") is True else "false"
+    print(f"{name}\t{url}\t{revision}\t{should_import}")
 PY
-)
+}
 
 EXTRA_MODS_STR=""
 mkdir -p "${MODULES_DIR}"
 
-while IFS=',' read -r mod_name mod_url mod_rev; do
+MODULES_RAW=$(read_manifest_projects "${WEST_YML}")
+MODULE_QUEUE=()
+while IFS= read -r module; do
+    [ -n "${module}" ] && MODULE_QUEUE+=("${module}")
+done <<< "${MODULES_RAW}"
+
+SEEN_MODULES=()
+for ((module_index = 0; module_index < ${#MODULE_QUEUE[@]}; module_index++)); do
+    IFS=$'\t' read -r mod_name mod_url mod_rev mod_import <<< "${MODULE_QUEUE[module_index]}"
     [ -z "${mod_name}" ] && continue
+
+    MODULE_SEEN=false
+    for seen_module in "${SEEN_MODULES[@]}"; do
+        if [ "${seen_module}" = "${mod_name}" ]; then
+            MODULE_SEEN=true
+            break
+        fi
+    done
+    if [ "${MODULE_SEEN}" = true ]; then
+        continue
+    fi
+    SEEN_MODULES+=("${mod_name}")
+
     TARGET_MOD_PATH="${MODULES_DIR}/${mod_name}"
 
     if [ "$DO_UPDATE" = true ]; then
@@ -104,7 +134,19 @@ while IFS=',' read -r mod_name mod_url mod_rev; do
     fi
 
     EXTRA_MODS_STR="${EXTRA_MODS_STR:+$EXTRA_MODS_STR;}${TARGET_MOD_PATH}"
-done <<< "${MODULES_RAW}"
+
+    if [ "${mod_import}" = "true" ]; then
+        IMPORT_WEST_YML="${TARGET_MOD_PATH}/west.yml"
+        if [ ! -f "${IMPORT_WEST_YML}" ]; then
+            echo "[ERROR] Imported manifest not found: ${IMPORT_WEST_YML}" >&2
+            exit 1
+        fi
+        IMPORTED_MODULES=$(read_manifest_projects "${IMPORT_WEST_YML}")
+        while IFS= read -r module; do
+            [ -n "${module}" ] && MODULE_QUEUE+=("${module}")
+        done <<< "${IMPORTED_MODULES}"
+    fi
+done
 
 ZMK_PROJECT=$(python3 - "${WEST_YML}" <<'PY'
 import sys
@@ -185,13 +227,13 @@ else
 fi
 
 echo "Read build target from build.yaml..."
-BUILD_COMMANDS=$(python3 - "${BUILD_YAML_PATH}" "${BOARD_DIR}" "${CONFIG_DIR}" "${EXTRA_MODS_STR}" "${ZMK_DIR}/zephyr" <<'PY'
+BUILD_COMMANDS=$(python3 - "${BUILD_YAML_PATH}" "${BOARD_DIR}" "${CONFIG_DIR}" "${EXTRA_MODS_STR}" <<'PY'
 import shlex
 import sys
 
 import yaml
 
-build_yaml, board_dir, config_dir, extra_modules, zephyr_base = sys.argv[1:]
+build_yaml, board_dir, config_dir, extra_modules = sys.argv[1:]
 with open(build_yaml, encoding="utf-8") as f:
     content = yaml.safe_load(f) or {}
 
