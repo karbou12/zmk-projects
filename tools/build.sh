@@ -196,14 +196,14 @@ if [ "$DO_UPDATE" = true ]; then
     # to updaate zmk
     west config manifest.path app
     west update
-    west zephyr-export
+    # west zephyr-export
 
     if [ "${HAS_ZEPHYR}" = "true" ]; then
         echo "Update manifest path and Zephyr..."
         west config manifest.path "${CONFIG_NAME}"
         # west update --group-filter="-dev"
         west update zephyr
-        west zephyr-export
+        # west zephyr-export
 
         # revert manifest.path
         west config manifest.path app
@@ -250,6 +250,7 @@ for item in targets:
     shield = item.get("shield") or ""
     snippet = item.get("snippet") or ""
     cmake_args = item.get("cmake-args") or []
+    artifact_name = item.get("artifact-name") or ""
 
     if isinstance(cmake_args, str):
         cmake_args = shlex.split(cmake_args)
@@ -260,7 +261,7 @@ for item in targets:
             "[ERROR] build.yaml 'cmake-args' must be a string or a list of strings"
         )
 
-    output_dir = shield.split()[0] if shield else board
+    output_dir = artifact_name if artifact_name else (shield.split()[0] if shield else board)
     print(
         shlex.join(
             [
