@@ -148,6 +148,40 @@ for ((module_index = 0; module_index < ${#MODULE_QUEUE[@]}; module_index++)); do
     fi
 done
 
+LOCAL_MODULE_DIR="${BOARD_DIR}"
+LOCAL_MODULE_YML="${LOCAL_MODULE_DIR}/zephyr/module.yml"
+if [ -f "${LOCAL_MODULE_YML}" ]; then
+    LOCAL_MODULE_HAS_CMAKE=$(python3 - "${LOCAL_MODULE_YML}" <<'PY'
+import sys
+import yaml
+
+with open(sys.argv[1], encoding="utf-8") as f:
+    data = yaml.safe_load(f) or {}
+
+build = data.get("build") or {}
+if not isinstance(build, dict):
+    raise SystemExit(f"[ERROR] Invalid 'build' section in {sys.argv[1]}")
+
+print("true" if "cmake" in build else "false")
+PY
+)
+
+    if [ "${LOCAL_MODULE_HAS_CMAKE}" = "true" ]; then
+        LOCAL_MODULE_FOUND=false
+        IFS=';' read -r -a EXTRA_MODULE_PATHS <<< "${EXTRA_MODS_STR}"
+        for module_path in "${EXTRA_MODULE_PATHS[@]}"; do
+            if [ "${module_path}" = "${LOCAL_MODULE_DIR}" ]; then
+                LOCAL_MODULE_FOUND=true
+                break
+            fi
+        done
+
+        if [ "${LOCAL_MODULE_FOUND}" = false ]; then
+            EXTRA_MODS_STR="${EXTRA_MODS_STR:+${EXTRA_MODS_STR};}${LOCAL_MODULE_DIR}"
+        fi
+    fi
+fi
+
 ZMK_PROJECT=$(python3 - "${WEST_YML}" <<'PY'
 import sys
 import yaml
@@ -289,6 +323,7 @@ for item in targets:
             "--",
             f"-DBOARD_ROOT={board_dir}",
             f"-DSNIPPET_ROOT={board_dir}",
+            f"-DDTS_ROOT={board_dir}",
             f"-DSHIELD={shield}",
             f"-DZMK_CONFIG={config_dir}",
             *cmake_args,
