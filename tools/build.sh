@@ -60,6 +60,11 @@ if [ "$DO_UPDATE" = true ]; then
     echo "Analyzing west.yml..."
 fi
 
+if [ -z "${VIRTUAL_ENV:-}" ]; then
+    # activate venv temporary to execute python.
+    source "${ZMK_DIR}/.venv/bin/activate"
+fi
+
 read_manifest_projects() {
 python3 - "$1" <<'PY'
 import sys
@@ -126,7 +131,7 @@ for ((module_index = 0; module_index < ${#MODULE_QUEUE[@]}; module_index++)); do
     if [ "$DO_UPDATE" = true ]; then
         if [ -d "${TARGET_MOD_PATH}" ]; then
             echo "  Found ${mod_name}"
-            # (cd "${TARGET_MOD_PATH}" && git switch "${mod_rev}")
+            (cd "${TARGET_MOD_PATH}" && git switch "${mod_rev}")
         else
             echo "  Clone ${mod_name}..."
             git clone "${mod_url}" "${TARGET_MOD_PATH}"
@@ -239,15 +244,22 @@ if [ "$DO_UPDATE" = true ]; then
 
     if [ "${VIRTUAL_ENV:-}" != "${VENV_DIR}" ]; then
         if [ -n "${VIRTUAL_ENV:-}" ]; then
-            if ! declare -F deactivate >/dev/null; then
-                echo "[ERROR] VIRTUAL_ENV is set but deactivate is unavailable" >&2
-                exit 1
-            fi
-            echo deactivate ${VIRTUAL_ENV}
-            deactivate
+            OLD_VENV_BIN="${VIRTUAL_ENV%/}/bin"
+            IFS=: read -r -a PATH_ENTRIES <<< "${PATH}"
+            FILTERED_PATH_ENTRIES=()
+
+            for path_entry in "${PATH_ENTRIES[@]}"; do
+                if [ "${path_entry}" != "${OLD_VENV_BIN}" ]; then
+                    FILTERED_PATH_ENTRIES+=("${path_entry}")
+                fi
+            done
+
+            PATH="$(IFS=:; printf '%s' "${FILTERED_PATH_ENTRIES[*]}")"
+            export PATH
         fi
 
-        echo activate ${VENV_DIR}
+        unset VIRTUAL_ENV
+        echo "Activate ${VENV_DIR}"
         source "${VENV_DIR}/bin/activate"
     fi
 
