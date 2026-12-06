@@ -126,6 +126,7 @@ for ((module_index = 0; module_index < ${#MODULE_QUEUE[@]}; module_index++)); do
     if [ "$DO_UPDATE" = true ]; then
         if [ -d "${TARGET_MOD_PATH}" ]; then
             echo "  Found ${mod_name}"
+            # (cd "${TARGET_MOD_PATH}" && git switch "${mod_rev}")
         else
             echo "  Clone ${mod_name}..."
             git clone "${mod_url}" "${TARGET_MOD_PATH}"
@@ -227,6 +228,29 @@ if [ "$DO_UPDATE" = true ]; then
     git -C "${ZMK_DIR}" fetch "${ZMK_URL}" "${ZMK_REVISION}"
     git -C "${ZMK_DIR}" checkout --detach FETCH_HEAD
 
+    case "${ZMK_REVISION}" in
+        v0.3-branch|v0.3|v0.3.0)
+            VENV_DIR="${ZMK_DIR}/.venv_v0.3"
+            ;;
+        *)
+            VENV_DIR="${ZMK_DIR}/.venv"
+            ;;
+    esac
+
+    if [ "${VIRTUAL_ENV:-}" != "${VENV_DIR}" ]; then
+        if [ -n "${VIRTUAL_ENV:-}" ]; then
+            if ! declare -F deactivate >/dev/null; then
+                echo "[ERROR] VIRTUAL_ENV is set but deactivate is unavailable" >&2
+                exit 1
+            fi
+            echo deactivate ${VIRTUAL_ENV}
+            deactivate
+        fi
+
+        echo activate ${VENV_DIR}
+        source "${VENV_DIR}/bin/activate"
+    fi
+
     # to updaate zmk
     west config manifest.path app
     west update
@@ -253,12 +277,13 @@ cd "${ZMK_DIR}/app"
 SDK_VER_FILE="${ZMK_DIR}/zephyr/SDK_VERSION"
 if [ -f "${SDK_VER_FILE}" ]; then
     SDK_VERSION=$(cat "${SDK_VER_FILE}" | tr -d '[:space:]')
-    export ZEPHYR_SDK_INSTALL_DIR="${ZDK_BASE_PATH}/zephyr-sdk-${SDK_VERSION}"
-    export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
-    echo "Use Zephyr SDK Version: ${SDK_VERSION}"
 else
     echo "Not found SDK_VERSION. Build with default envirionment"
+    SDK_VERSION=0.16.3
 fi
+export ZEPHYR_SDK_INSTALL_DIR="${ZDK_BASE_PATH}/zephyr-sdk-${SDK_VERSION}"
+export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
+echo "Use Zephyr SDK Version: ${SDK_VERSION}"
 
 echo "Read build target from build.yaml..."
 BUILD_COMMANDS=$(python3 - "${BUILD_YAML_PATH}" "${BOARD_DIR}" "${CONFIG_DIR}" "${EXTRA_MODS_STR}" <<'PY'
