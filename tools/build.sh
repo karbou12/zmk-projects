@@ -43,7 +43,7 @@ cd ${ZMK_DIR}
 CONFIG_DIR="$(cd "$(dirname "$CONFIG_NAME")" && pwd)/$(basename "$CONFIG_NAME")"
 BOARD_DIR="$(cd "${CONFIG_DIR}/.." && pwd)"
 MODULES_DIR="${WORKSPACE_DIR}/modules"
-ZDK_BASE_PATH="${HOME}/develop/keyboard/zmk-projects/zephyr-sdk"
+SDK_BASE_PATH="${WORKSPACE_DIR}/zephyr-sdk"
 BUILD_YAML_PATH="$(cd "$(dirname "$BUILD_YAML_IN")" && pwd)/$(basename "$BUILD_YAML_IN")"
 
 WEST_YML="${CONFIG_DIR}/west.yml"
@@ -293,7 +293,7 @@ else
     echo "Not found SDK_VERSION. Build with default envirionment"
     SDK_VERSION=0.16.3
 fi
-export ZEPHYR_SDK_INSTALL_DIR="${ZDK_BASE_PATH}/zephyr-sdk-${SDK_VERSION}"
+export ZEPHYR_SDK_INSTALL_DIR="${SDK_BASE_PATH}/zephyr-sdk-${SDK_VERSION}"
 export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
 echo "Use Zephyr SDK Version: ${SDK_VERSION}"
 
