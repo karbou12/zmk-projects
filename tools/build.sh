@@ -1,4 +1,9 @@
-#!/bin/bash
+#!/usr/bin/env bash
+
+if ((BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 3))); then
+    echo "[ERROR] Bash 4.3 or newer is required" >&2
+    exit 1
+fi
 
 set -e
 
@@ -60,44 +65,45 @@ if [ "$DO_UPDATE" = true ]; then
     echo "Analyzing west.yml..."
 fi
 
-if [ -z "${VIRTUAL_ENV:-}" ]; then
-    # activate venv temporary to execute python.
-    source "${ZMK_DIR}/.venv/bin/activate"
+if ! command -v yq >/dev/null 2>&1; then
+    echo "[ERROR] mikefarah/yq v4 is required to parse YAML" >&2
+    exit 1
+fi
+
+YQ_VERSION=$(yq --version 2>&1)
+if [[ "${YQ_VERSION}" != *"https://github.com/mikefarah/yq/"* ]] ||
+    [[ ! "${YQ_VERSION}" =~ version[[:space:]]v?4\. ]]; then
+    echo "[ERROR] Expected mikefarah/yq v4; found: ${YQ_VERSION}" >&2
+    exit 1
 fi
 
 read_manifest_projects() {
-python3 - "$1" <<'PY'
-import sys
-import yaml
-
-with open(sys.argv[1], encoding="utf-8") as f:
-    data = yaml.safe_load(f) or {}
-manifest = data.get("manifest", {})
-projects = manifest.get("projects", [])
-defaults = manifest.get("defaults", {})
-remotes = {
-    remote["name"]: remote.get("url-base", "")
-    for remote in manifest.get("remotes", [])
-}
-
-for project in projects:
-    name = project.get("name")
-    if name in ("zmk", "zephyr"):
-        continue
-    url = project.get("url")
-    if not url:
-        remote_name = project.get("remote", defaults.get("remote"))
-        remote_url = remotes.get(remote_name)
-        if not remote_url:
-            raise SystemExit(
-                f"[ERROR] Cannot resolve remote for project '{name}' in {sys.argv[1]}"
-            )
-        repo_path = project.get("repo-path", name)
-        url = f"{remote_url}/{repo_path}"
-    revision = project.get("revision", defaults.get("revision", "main"))
-    should_import = "true" if project.get("import") is True else "false"
-    print(f"{name}\t{url}\t{revision}\t{should_import}")
-PY
+    yq -r '
+        (.manifest // {}) as $manifest |
+        ($manifest.projects // [])[] |
+        . as $project |
+        select($project.name != "zmk" and $project.name != "zephyr") |
+        [
+            $project.name,
+            (
+                if ($project.url // "") != "" then
+                    $project.url
+                else
+                    (
+                        ([
+                            $manifest.remotes[] |
+                            select(.name == ($project.remote // $manifest.defaults.remote)) |
+                            ."url-base"
+                        ][0] // "") +
+                        "/" +
+                        ($project."repo-path" // $project.name)
+                    )
+                end
+            ),
+            ($project.revision // $manifest.defaults.revision // "main"),
+            (if $project.import == true then "true" else "false" end)
+        ] | @tsv
+    ' "$1"
 }
 
 EXTRA_MODS_STR=""
@@ -113,6 +119,10 @@ SEEN_MODULES=()
 for ((module_index = 0; module_index < ${#MODULE_QUEUE[@]}; module_index++)); do
     IFS=$'\t' read -r mod_name mod_url mod_rev mod_import <<< "${MODULE_QUEUE[module_index]}"
     [ -z "${mod_name}" ] && continue
+    if [ "${mod_name}" = "null" ] || [ -z "${mod_url}" ] || [[ "${mod_url}" == /* ]]; then
+        echo "[ERROR] Cannot resolve URL for project '${mod_name}' in west manifest" >&2
+        exit 1
+    fi
 
     MODULE_SEEN=false
     for seen_module in "${SEEN_MODULES[@]}"; do
@@ -157,20 +167,12 @@ done
 LOCAL_MODULE_DIR="${BOARD_DIR}"
 LOCAL_MODULE_YML="${LOCAL_MODULE_DIR}/zephyr/module.yml"
 if [ -f "${LOCAL_MODULE_YML}" ]; then
-    LOCAL_MODULE_HAS_CMAKE=$(python3 - "${LOCAL_MODULE_YML}" <<'PY'
-import sys
-import yaml
-
-with open(sys.argv[1], encoding="utf-8") as f:
-    data = yaml.safe_load(f) or {}
-
-build = data.get("build") or {}
-if not isinstance(build, dict):
-    raise SystemExit(f"[ERROR] Invalid 'build' section in {sys.argv[1]}")
-
-print("true" if "cmake" in build else "false")
-PY
-)
+    LOCAL_MODULE_BUILD_TAG=$(yq -r '.build | tag' "${LOCAL_MODULE_YML}")
+    if [[ "${LOCAL_MODULE_BUILD_TAG}" != "!!map" && "${LOCAL_MODULE_BUILD_TAG}" != "!!null" ]]; then
+        echo "[ERROR] Invalid 'build' section in ${LOCAL_MODULE_YML}" >&2
+        exit 1
+    fi
+    LOCAL_MODULE_HAS_CMAKE=$(yq -r '(.build // {}) | has("cmake")' "${LOCAL_MODULE_YML}")
 
     if [ "${LOCAL_MODULE_HAS_CMAKE}" = "true" ]; then
         LOCAL_MODULE_FOUND=false
@@ -188,45 +190,45 @@ PY
     fi
 fi
 
-ZMK_PROJECT=$(python3 - "${WEST_YML}" <<'PY'
-import sys
-import yaml
+ZMK_PROJECT_COUNT=$(yq -r '[.manifest.projects[] | select(.name == "zmk")] | length' "${WEST_YML}")
+if [ "${ZMK_PROJECT_COUNT}" -ne 1 ]; then
+    echo "[ERROR] Expected exactly one zmk project in ${WEST_YML}" >&2
+    exit 1
+fi
 
-with open(sys.argv[1], encoding="utf-8") as f:
-    manifest = yaml.safe_load(f)["manifest"]
-
-remotes = {
-    remote["name"]: remote["url-base"]
-    for remote in manifest.get("remotes", [])
-}
-project = next(
-    (p for p in manifest.get("projects", []) if p.get("name") == "zmk"),
-    None,
-)
-if project is None:
-    raise SystemExit("[ERROR] No zmk project in west.yml")
-
-url = project.get("url")
-if not url:
-    url = f'{remotes[project["remote"]]}/zmk'
-
-print(f'{url}\t{project["revision"]}')
-PY
-)
-
-HAS_ZEPHYR=$(python3 - "${WEST_YML}" <<'PY'
-import sys
-import yaml
-
-with open(sys.argv[1], encoding="utf-8") as f:
-    manifest = yaml.safe_load(f).get("manifest", {})
-
-projects = manifest.get("projects", [])
-print("true" if any(project.get("name") == "zephyr" for project in projects) else "false")
-PY
-)
+ZMK_PROJECT=$(yq -r '
+    .manifest as $manifest |
+    $manifest.projects[] |
+    . as $project |
+    select($project.name == "zmk") |
+    [
+        (
+            if ($project.url // "") != "" then
+                $project.url
+            else
+                (
+                    ([
+                        $manifest.remotes[] |
+                        select(.name == ($project.remote // $manifest.defaults.remote)) |
+                        ."url-base"
+                    ][0] // "") +
+                    "/zmk"
+                )
+            end
+        ),
+        ($project.revision // $manifest.defaults.revision // "main")
+    ] | @tsv
+' "${WEST_YML}")
 
 IFS=$'\t' read -r ZMK_URL ZMK_REVISION <<< "${ZMK_PROJECT}"
+if [ -z "${ZMK_URL}" ] || [ -z "${ZMK_REVISION}" ]; then
+    echo "[ERROR] Cannot resolve ZMK URL or revision from ${WEST_YML}" >&2
+    exit 1
+fi
+
+HAS_ZEPHYR=$(yq -r '
+    [.manifest.projects[].name == "zephyr"] | any
+' "${WEST_YML}")
 
 if [ "$DO_UPDATE" = true ]; then
     echo "Update workspace ZMK to ${ZMK_REVISION}..."
@@ -297,82 +299,170 @@ export ZEPHYR_SDK_INSTALL_DIR="${SDK_BASE_PATH}/zephyr-sdk-${SDK_VERSION}"
 export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
 echo "Use Zephyr SDK Version: ${SDK_VERSION}"
 
+split_shell_words() {
+    local -n output_words="$1"
+    local input_words="$2"
+    local quote=""
+    local token=""
+    local char=""
+    local char_index
+    local next_char
+    local escaped=false
+    local token_started=false
+
+    output_words=()
+
+    for ((char_index = 0; char_index < ${#input_words}; char_index++)); do
+        char="${input_words:char_index:1}"
+
+        if [ "${escaped}" = true ]; then
+            token+="${char}"
+            escaped=false
+            token_started=true
+            continue
+        fi
+
+        if [ -n "${quote}" ]; then
+            if [ "${char}" = "${quote}" ]; then
+                quote=""
+            elif [ "${char}" = "\\" ] && [ "${quote}" = '"' ]; then
+                if ((char_index + 1 < ${#input_words})); then
+                    next_char="${input_words:char_index+1:1}"
+                    if [ "${next_char}" = '"' ] || [ "${next_char}" = "\\" ]; then
+                        char_index=$((char_index + 1))
+                        token+="${next_char}"
+                    else
+                        token+="${char}"
+                    fi
+                else
+                    escaped=true
+                fi
+            else
+                token+="${char}"
+            fi
+            token_started=true
+            continue
+        fi
+
+        case "${char}" in
+            "'"|'"')
+                quote="${char}"
+                token_started=true
+                ;;
+            "\\")
+                escaped=true
+                token_started=true
+                ;;
+            *)
+                if [[ "${char}" == [[:space:]] ]]; then
+                    if [ "${token_started}" = true ]; then
+                        output_words+=("${token}")
+                        token=""
+                        token_started=false
+                    fi
+                else
+                    token+="${char}"
+                    token_started=true
+                fi
+                ;;
+        esac
+    done
+
+    if [ "${escaped}" = true ] || [ -n "${quote}" ]; then
+        echo "[ERROR] Invalid quoting in build.yaml cmake-args" >&2
+        return 1
+    fi
+
+    if [ "${token_started}" = true ]; then
+        output_words+=("${token}")
+    fi
+}
+
 echo "Read build target from build.yaml..."
-BUILD_COMMANDS=$(python3 - "${BUILD_YAML_PATH}" "${BOARD_DIR}" "${CONFIG_DIR}" "${EXTRA_MODS_STR}" <<'PY'
-import shlex
-import sys
+BUILD_INCLUDE_TAG=$(yq -r '.include | tag' "${BUILD_YAML_PATH}")
+if [ "${BUILD_INCLUDE_TAG}" != "!!seq" ]; then
+    echo "[ERROR] build.yaml 'include' must be a list" >&2
+    exit 1
+fi
 
-import yaml
+BUILD_TARGET_COUNT=$(yq -r '.include | length' "${BUILD_YAML_PATH}")
+BUILD_TARGET_FOUND=false
 
-build_yaml, board_dir, config_dir, extra_modules = sys.argv[1:]
-with open(build_yaml, encoding="utf-8") as f:
-    content = yaml.safe_load(f) or {}
+for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
+    TARGET_EXPR=".include[${target_index}]"
+    TARGET_BOARD=$(yq -r "${TARGET_EXPR}.board // \"\"" "${BUILD_YAML_PATH}")
+    [ -z "${TARGET_BOARD}" ] && continue
+    BUILD_TARGET_FOUND=true
 
-include_list = content.get("include", [])
-if not isinstance(include_list, list):
-    raise SystemExit("[ERROR] build.yaml 'include' must be a list")
+    TARGET_SHIELD=$(yq -r "${TARGET_EXPR}.shield // \"\"" "${BUILD_YAML_PATH}")
+    TARGET_SNIPPET=$(yq -r "${TARGET_EXPR}.snippet // \"\"" "${BUILD_YAML_PATH}")
+    TARGET_ARTIFACT_NAME=$(yq -r "${TARGET_EXPR}[\"artifact-name\"] // \"\"" "${BUILD_YAML_PATH}")
+    TARGET_CMAKE_ARGS_TAG=$(yq -r "${TARGET_EXPR}[\"cmake-args\"] | tag" "${BUILD_YAML_PATH}")
+    TARGET_CMAKE_ARGS=()
 
-targets = [item for item in include_list if item.get("board")]
-if not targets:
-    raise SystemExit("[ERROR] Not found build target")
+    case "${TARGET_CMAKE_ARGS_TAG}" in
+        "!!null")
+            ;;
+        "!!str")
+            TARGET_CMAKE_ARGS_TEXT=$(yq -r "${TARGET_EXPR}[\"cmake-args\"]" "${BUILD_YAML_PATH}")
+            split_shell_words TARGET_CMAKE_ARGS "${TARGET_CMAKE_ARGS_TEXT}"
+            ;;
+        "!!seq")
+            TARGET_CMAKE_ARGS_COUNT=$(yq -r "${TARGET_EXPR}[\"cmake-args\"] | length" "${BUILD_YAML_PATH}")
+            for ((arg_index = 0; arg_index < TARGET_CMAKE_ARGS_COUNT; arg_index++)); do
+                TARGET_CMAKE_ARG_TAG=$(yq -r "${TARGET_EXPR}[\"cmake-args\"][${arg_index}] | tag" "${BUILD_YAML_PATH}")
+                if [ "${TARGET_CMAKE_ARG_TAG}" != "!!str" ]; then
+                    echo "[ERROR] build.yaml 'cmake-args' list items must be strings" >&2
+                    exit 1
+                fi
+                TARGET_CMAKE_ARGS+=("$(yq -r "${TARGET_EXPR}[\"cmake-args\"][${arg_index}]" "${BUILD_YAML_PATH}")")
+            done
+            ;;
+        *)
+            echo "[ERROR] build.yaml 'cmake-args' must be a string or a list of strings" >&2
+            exit 1
+            ;;
+    esac
 
-for item in targets:
-    board = item["board"]
-    shield = item.get("shield") or ""
-    snippet = item.get("snippet") or ""
-    cmake_args = item.get("cmake-args") or []
-    artifact_name = item.get("artifact-name") or ""
+    if [ -n "${TARGET_ARTIFACT_NAME}" ]; then
+        OUTPUT_DIR="${TARGET_ARTIFACT_NAME}"
+    elif [ -n "${TARGET_SHIELD}" ]; then
+        read -r OUTPUT_DIR _ <<< "${TARGET_SHIELD}"
+    else
+        OUTPUT_DIR="${TARGET_BOARD}"
+    fi
 
-    if isinstance(cmake_args, str):
-        cmake_args = shlex.split(cmake_args)
-    elif not isinstance(cmake_args, list) or not all(
-        isinstance(arg, str) for arg in cmake_args
-    ):
-        raise SystemExit(
-            "[ERROR] build.yaml 'cmake-args' must be a string or a list of strings"
-        )
+    printf 'Building: Board=[%s] / Shield=[%s] / Snippet=[%s]\n' \
+        "${TARGET_BOARD}" "${TARGET_SHIELD}" "${TARGET_SNIPPET}"
 
-    output_dir = artifact_name if artifact_name else (shield.split()[0] if shield else board)
-    print(
-        shlex.join(
-            [
-                "printf",
-                "%s\\n",
-                f"Building: Board=[{board}] / Shield=[{shield}] / Snippet=[{snippet}]",
-            ]
-        )
+    BUILD_COMMAND=(
+        west build -p always
+        -d "build/${OUTPUT_DIR}"
+        -b "${TARGET_BOARD}"
     )
-    command = [
-        "west",
-        "build",
-        "-p",
-        "always",
-        "-d",
-        f"build/{output_dir}",
-        "-b",
-        board,
-    ]
-    if snippet:
-        command.extend(["-S", snippet])
+    if [ -n "${TARGET_SNIPPET}" ]; then
+        BUILD_COMMAND+=(-S "${TARGET_SNIPPET}")
+    fi
 
-    command.extend(
-        [
-            "--",
-            f"-DBOARD_ROOT={board_dir}",
-            f"-DSNIPPET_ROOT={board_dir}",
-            f"-DDTS_ROOT={board_dir}",
-            f"-DSHIELD={shield}",
-            f"-DZMK_CONFIG={config_dir}",
-            *cmake_args,
-        ]
+    BUILD_COMMAND+=(
+        --
+        "-DBOARD_ROOT=${BOARD_DIR}"
+        "-DSNIPPET_ROOT=${BOARD_DIR}"
+        "-DDTS_ROOT=${BOARD_DIR}"
+        "-DSHIELD=${TARGET_SHIELD}"
+        "-DZMK_CONFIG=${CONFIG_DIR}"
+        "${TARGET_CMAKE_ARGS[@]}"
     )
-    if extra_modules:
-        command.append(f"-DZMK_EXTRA_MODULES={extra_modules}")
+    if [ -n "${EXTRA_MODS_STR}" ]; then
+        BUILD_COMMAND+=("-DZMK_EXTRA_MODULES=${EXTRA_MODS_STR}")
+    fi
 
-    print(shlex.join(command))
-PY
-)
+    "${BUILD_COMMAND[@]}"
+done
 
-eval "${BUILD_COMMANDS}"
+if [ "${BUILD_TARGET_FOUND}" = false ]; then
+    echo "[ERROR] Not found build target" >&2
+    exit 1
+fi
 
 echo "Completed"
