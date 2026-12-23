@@ -7,8 +7,7 @@ fi
 
 set -e
 
-CONFIG_NAME=""
-BUILD_YAML_IN=""
+WORKFLOW_YML_IN=""
 DO_UPDATE=false
 
 while [[ $# -gt 0 ]]; do
@@ -18,10 +17,8 @@ while [[ $# -gt 0 ]]; do
             shift
             ;;
         *)
-            if [ -z "$CONFIG_NAME" ]; then
-                CONFIG_NAME="$1"
-            elif [ -z "$BUILD_YAML_IN" ]; then
-                BUILD_YAML_IN="$1"
+            if [ -z "$WORKFLOW_YML_IN" ]; then
+                WORKFLOW_YML_IN="$1"
             else
                 echo "[ERROR] Incorrect argument: $1"
                 exit 1
@@ -31,11 +28,11 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [ -z "$CONFIG_NAME" ] || [ -z "$BUILD_YAML_IN" ]; then
-    echo "Usage: $0 [--update] <config_dir_path> <build.yaml_path>"
+if [ -z "$WORKFLOW_YML_IN" ]; then
+    echo "Usage: $0 [--update] <workflow.yml_path>"
     echo "  <path> should be relative path from zmk folder."
-    echo "  e.g. (build)  : $0 ../config/zmk-config-A/config ../config/zmk-config-A/build.yaml"
-    echo "  e.g. (update) : $0 --update ../config/zmk-config-A/config ../config/zmk-config-A/build.yaml"
+    echo "  e.g. (build)  : $0 ../config/zmk-config-A/.github/workflows/build.yml"
+    echo "  e.g. (update) : $0 --update ../config/zmk-config-A/.github/workflows/build.yml"
     exit 1
 fi
 
@@ -43,27 +40,23 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ZMK_DIR="${WORKSPACE_DIR}/zmk"
 
-cd ${ZMK_DIR}
+cd "${ZMK_DIR}"
 
-CONFIG_DIR="$(cd "$(dirname "$CONFIG_NAME")" && pwd)/$(basename "$CONFIG_NAME")"
-BOARD_DIR="$(cd "${CONFIG_DIR}/.." && pwd)"
+WORKFLOW_YML_PATH="$(cd "$(dirname "${WORKFLOW_YML_IN}")" && pwd)/$(basename "${WORKFLOW_YML_IN}")"
+if [ ! -f "${WORKFLOW_YML_PATH}" ]; then
+    echo "[ERROR] Not found workflow: ${WORKFLOW_YML_PATH}" >&2
+    exit 1
+fi
+
+WORKFLOW_DIR="$(dirname "${WORKFLOW_YML_PATH}")"
+if [ "$(basename "${WORKFLOW_DIR}")" != "workflows" ] ||
+    [ "$(basename "$(dirname "${WORKFLOW_DIR}")")" != ".github" ]; then
+    echo "[ERROR] Workflow must be located in a .github/workflows directory: ${WORKFLOW_YML_PATH}" >&2
+    exit 1
+fi
+CONFIG_REPO_DIR="$(cd "${WORKFLOW_DIR}/../.." && pwd)"
 MODULES_DIR="${WORKSPACE_DIR}/modules"
 SDK_BASE_PATH="${WORKSPACE_DIR}/zephyr-sdk"
-BUILD_YAML_PATH="$(cd "$(dirname "$BUILD_YAML_IN")" && pwd)/$(basename "$BUILD_YAML_IN")"
-
-WEST_YML="${CONFIG_DIR}/west.yml"
-if [ ! -f "${WEST_YML}" ]; then
-    echo "[ERROR] Not found: ${WEST_YML}"
-    exit 1
-fi
-if [ ! -f "${BUILD_YAML_PATH}" ]; then
-    echo "[ERROR] Not found: ${BUILD_YAML_PATH}"
-    exit 1
-fi
-
-if [ "$DO_UPDATE" = true ]; then
-    echo "Analyzing west.yml..."
-fi
 
 if ! command -v yq >/dev/null 2>&1; then
     echo "[ERROR] mikefarah/yq v4 is required to parse YAML" >&2
@@ -75,6 +68,77 @@ if [[ "${YQ_VERSION}" != *"https://github.com/mikefarah/yq/"* ]] ||
     [[ ! "${YQ_VERSION}" =~ version[[:space:]]v?4\. ]]; then
     echo "[ERROR] Expected mikefarah/yq v4; found: ${YQ_VERSION}" >&2
     exit 1
+fi
+
+CONFIG_PATH_TAG=$(yq -r '.jobs.build.with.config_path | tag' "${WORKFLOW_YML_PATH}")
+case "${CONFIG_PATH_TAG}" in
+    "!!null")
+        CONFIG_PATH="config"
+        ;;
+    "!!str")
+        CONFIG_PATH=$(yq -r '.jobs.build.with.config_path' "${WORKFLOW_YML_PATH}")
+        ;;
+    *)
+        echo "[ERROR] Workflow 'jobs.build.with.config_path' must be a string" >&2
+        exit 1
+        ;;
+esac
+if [ -z "${CONFIG_PATH}" ]; then
+    echo "[ERROR] Workflow 'jobs.build.with.config_path' must not be empty" >&2
+    exit 1
+fi
+
+BUILD_MATRIX_PATH_TAG=$(yq -r '.jobs.build.with.build_matrix_path | tag' "${WORKFLOW_YML_PATH}")
+case "${BUILD_MATRIX_PATH_TAG}" in
+    "!!null")
+        BUILD_MATRIX_PATH="build.yaml"
+        ;;
+    "!!str")
+        BUILD_MATRIX_PATH=$(yq -r '.jobs.build.with.build_matrix_path' "${WORKFLOW_YML_PATH}")
+        ;;
+    *)
+        echo "[ERROR] Workflow 'jobs.build.with.build_matrix_path' must be a string" >&2
+        exit 1
+        ;;
+esac
+if [ -z "${BUILD_MATRIX_PATH}" ]; then
+    echo "[ERROR] Workflow 'jobs.build.with.build_matrix_path' must not be empty" >&2
+    exit 1
+fi
+
+if [[ "${CONFIG_PATH}" = /* ]]; then
+    CONFIG_DIR="${CONFIG_PATH}"
+    CONFIG_NAME="${CONFIG_PATH}"
+else
+    CONFIG_DIR="${CONFIG_REPO_DIR}/${CONFIG_PATH}"
+    CONFIG_NAME="$(dirname "${WORKFLOW_YML_IN}")/../../${CONFIG_PATH}"
+fi
+if [ ! -d "${CONFIG_DIR}" ]; then
+    echo "[ERROR] Not found config directory: ${CONFIG_DIR}" >&2
+    exit 1
+fi
+CONFIG_DIR="$(cd "${CONFIG_DIR}" && pwd)"
+BOARD_DIR="$(cd "${CONFIG_DIR}/.." && pwd)"
+
+if [[ "${BUILD_MATRIX_PATH}" = /* ]]; then
+    BUILD_YAML_PATH="${BUILD_MATRIX_PATH}"
+else
+    BUILD_YAML_PATH="${CONFIG_REPO_DIR}/${BUILD_MATRIX_PATH}"
+fi
+if [ ! -f "${BUILD_YAML_PATH}" ]; then
+    echo "[ERROR] Not found build matrix: ${BUILD_YAML_PATH}" >&2
+    exit 1
+fi
+BUILD_YAML_PATH="$(cd "$(dirname "${BUILD_YAML_PATH}")" && pwd)/$(basename "${BUILD_YAML_PATH}")"
+
+WEST_YML="${CONFIG_DIR}/west.yml"
+if [ ! -f "${WEST_YML}" ]; then
+    echo "[ERROR] Not found: ${WEST_YML}"
+    exit 1
+fi
+
+if [ "$DO_UPDATE" = true ]; then
+    echo "Analyzing west.yml..."
 fi
 
 read_manifest_projects() {
