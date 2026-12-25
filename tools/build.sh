@@ -319,40 +319,40 @@ HAS_ZEPHYR=$(yq -r '
     [.manifest.projects[].name == "zephyr"] | any
 ' "${WEST_YML}")
 
+case "${ZMK_REVISION}" in
+    v0.3-branch|v0.3|v0.3.0)
+        VENV_DIR="${ZMK_DIR}/.venv_v0.3"
+        ;;
+    *)
+        VENV_DIR="${ZMK_DIR}/.venv"
+        ;;
+esac
+
+if [ "${VIRTUAL_ENV:-}" != "${VENV_DIR}" ]; then
+    if [ -n "${VIRTUAL_ENV:-}" ]; then
+        OLD_VENV_BIN="${VIRTUAL_ENV%/}/bin"
+        IFS=: read -r -a PATH_ENTRIES <<< "${PATH}"
+        FILTERED_PATH_ENTRIES=()
+
+        for path_entry in "${PATH_ENTRIES[@]}"; do
+            if [ "${path_entry}" != "${OLD_VENV_BIN}" ]; then
+                FILTERED_PATH_ENTRIES+=("${path_entry}")
+            fi
+        done
+
+        PATH="$(IFS=:; printf '%s' "${FILTERED_PATH_ENTRIES[*]}")"
+        export PATH
+    fi
+
+    unset VIRTUAL_ENV
+    echo "Activate ${VENV_DIR}"
+    source "${VENV_DIR}/bin/activate"
+fi
+
 if [ "$DO_UPDATE" = true ]; then
     echo "Update workspace ZMK to ${ZMK_REVISION}..."
     git -C "${ZMK_DIR}" fetch "${ZMK_URL}" "${ZMK_REVISION}"
     git -C "${ZMK_DIR}" checkout --detach FETCH_HEAD
-
-    case "${ZMK_REVISION}" in
-        v0.3-branch|v0.3|v0.3.0)
-            VENV_DIR="${ZMK_DIR}/.venv_v0.3"
-            ;;
-        *)
-            VENV_DIR="${ZMK_DIR}/.venv"
-            ;;
-    esac
-
-    if [ "${VIRTUAL_ENV:-}" != "${VENV_DIR}" ]; then
-        if [ -n "${VIRTUAL_ENV:-}" ]; then
-            OLD_VENV_BIN="${VIRTUAL_ENV%/}/bin"
-            IFS=: read -r -a PATH_ENTRIES <<< "${PATH}"
-            FILTERED_PATH_ENTRIES=()
-
-            for path_entry in "${PATH_ENTRIES[@]}"; do
-                if [ "${path_entry}" != "${OLD_VENV_BIN}" ]; then
-                    FILTERED_PATH_ENTRIES+=("${path_entry}")
-                fi
-            done
-
-            PATH="$(IFS=:; printf '%s' "${FILTERED_PATH_ENTRIES[*]}")"
-            export PATH
-        fi
-
-        unset VIRTUAL_ENV
-        echo "Activate ${VENV_DIR}"
-        source "${VENV_DIR}/bin/activate"
-    fi
 
     # to updaate zmk
     echo '--------------------------------------------------------------------------------'
