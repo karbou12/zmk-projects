@@ -29,9 +29,10 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ -z "$WORKFLOW_YML_IN" ]; then
-    echo "Usage: $0 [--update] <workflow.yml_path>"
+    echo "Usage: $0 [--update] <workflow.yml_path|project_dir_path>"
     echo "  <path> should be relative path from zmk folder."
     echo "  e.g. (build)  : $0 ../config/zmk-config-A/.github/workflows/build.yml"
+    echo "  e.g. (project): $0 ../config/zmk-config-A"
     echo "  e.g. (update) : $0 --update ../config/zmk-config-A/.github/workflows/build.yml"
     exit 1
 fi
@@ -41,6 +42,29 @@ WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ZMK_DIR="${WORKSPACE_DIR}/zmk"
 
 cd "${ZMK_DIR}"
+
+if [ -d "${WORKFLOW_YML_IN}" ]; then
+    PROJECT_DIR="$(cd "${WORKFLOW_YML_IN}" && pwd)"
+    shopt -s nullglob
+    PROJECT_WORKFLOWS=("${PROJECT_DIR}"/.github/workflows/build*.yml)
+    if [ "${#PROJECT_WORKFLOWS[@]}" -eq 0 ]; then
+        echo "[ERROR] No build*.yml workflows found in ${PROJECT_DIR}/.github/workflows" >&2
+        exit 1
+    fi
+
+    UPDATE_ARGS=()
+    if [ "${DO_UPDATE}" = true ]; then
+        UPDATE_ARGS+=(--update)
+    fi
+
+    for workflow_path in "${PROJECT_WORKFLOWS[@]}"; do
+        workflow_name="$(basename "${workflow_path}")"
+        workflow_input="${WORKFLOW_YML_IN%/}/.github/workflows/${workflow_name}"
+        printf 'Processing workflow: %s\n' "${workflow_name}"
+        "${SCRIPT_DIR}/build.sh" "${UPDATE_ARGS[@]}" "${workflow_input}"
+    done
+    exit 0
+fi
 
 WORKFLOW_YML_PATH="$(cd "$(dirname "${WORKFLOW_YML_IN}")" && pwd)/$(basename "${WORKFLOW_YML_IN}")"
 if [ ! -f "${WORKFLOW_YML_PATH}" ]; then
