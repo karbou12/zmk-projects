@@ -60,6 +60,7 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
     for workflow_path in "${PROJECT_WORKFLOWS[@]}"; do
         workflow_name="$(basename "${workflow_path}")"
         workflow_input="${WORKFLOW_YML_IN%/}/.github/workflows/${workflow_name}"
+        printf '\n================================================================================\n'
         printf 'Processing workflow: %s\n' "${workflow_name}"
         "${SCRIPT_DIR}/build.sh" "${UPDATE_ARGS[@]}" "${workflow_input}"
     done
@@ -354,11 +355,13 @@ if [ "$DO_UPDATE" = true ]; then
     fi
 
     # to updaate zmk
+    echo '--------------------------------------------------------------------------------'
     west config manifest.path app
     west update
     # west zephyr-export
 
     if [ "${HAS_ZEPHYR}" = "true" ]; then
+        echo '--------------------------------------------------------------------------------'
         echo "Update manifest path and Zephyr..."
         west config manifest.path "${CONFIG_NAME}"
         # west update --group-filter="-dev"
@@ -545,6 +548,7 @@ for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
         BUILD_COMMAND+=("-DZMK_EXTRA_MODULES=${EXTRA_MODS_STR}")
     fi
 
+    echo '--------------------------------------------------------------------------------'
     "${BUILD_COMMAND[@]}"
 done
 
