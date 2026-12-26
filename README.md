@@ -144,6 +144,17 @@ activated for the build even when `--update` is not specified.
    file is absent). If that SDK is not already installed under `zephyr-sdk/`,
    it downloads, verifies, and installs it.
 
+For the ZMK checkout, `--update` checks the configured remote first. If the
+remote cannot be queried or fetched, it looks for the requested revision in the
+existing local checkout and then in the matching repository's West cache. It
+reports an error if the revision is unavailable in both places. A reachable
+remote that does not contain the requested revision does not trigger this
+fallback. This remote-first fallback applies to ZMK. Once it is activated,
+`west update` uses matching local West caches instead of synchronizing them
+from their remotes. The requested revisions must already exist in those caches,
+and any module that is not already present under `modules/` still requires
+network access to clone.
+
 Without `--update`, the West workspace, matching virtual environment and
 dependencies, and the required SDK must already be present. The script checks
 these prerequisites and reports when `--update` is needed.

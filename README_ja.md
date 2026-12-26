@@ -147,6 +147,16 @@ ZMK checkoutの `app/west.yml` を参照します。このrevisionをもとに
    インストールされていない場合、ダウンロードしてchecksumを検証し、
    インストールします。
 
+ZMKのcheckoutについては、`--update` は最初に設定されたremoteを確認します。
+remoteへの問い合わせまたはfetchに失敗した場合は、要求されたrevisionを
+既存のローカルcheckout、次に同じrepositoryのWest cacheから探します。
+どちらにもrevisionがなければエラーになります。remoteに接続できるものの
+要求されたrevisionが存在しない場合は、このfallbackを行いません。この動作の
+対象はZMKのcheckoutです。fallbackが有効になった後の `west update` は、
+remote同期の代わりにURLが一致するローカルWest cacheを使用します。
+要求されたrevisionがcacheに存在する必要があります。また、`modules/` にまだ
+存在しないモジュールのcloneには、引き続きネットワーク接続が必要です。
+
 `--update` を指定しない場合、West workspace、該当する仮想環境と依存
 パッケージ、必要なSDKが事前に揃っている必要があります。不足がある場合は
 スクリプトが `--update` の実行を案内します。

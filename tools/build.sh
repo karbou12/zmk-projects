@@ -97,6 +97,8 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ZMK_DIR="${WORKSPACE_DIR}/zmk"
+WEST_CACHE_DIR="${WORKSPACE_DIR}/.cache/west"
+WEST_OFFLINE_MODE=false
 
 cd "${ZMK_DIR}"
 
@@ -430,6 +432,140 @@ normalize_git_url() {
     printf '%s' "${url}"
 }
 
+find_auto_cache_repo() {
+    local project_name="$1"
+    local remote_url="$2"
+    local info_file
+    local cached_url
+    local cache_repo
+    local -a info_files=("${WEST_CACHE_DIR}/${project_name}"/*.info)
+
+    for info_file in "${info_files[@]}"; do
+        [ -f "${info_file}" ] || continue
+        cached_url=$(sed -n 's/^- Project Url:[[:space:]]*//p' "${info_file}")
+        if [ "$(normalize_git_url "${cached_url}")" = "$(normalize_git_url "${remote_url}")" ]; then
+            cache_repo="${info_file%.info}"
+            if git --git-dir="${cache_repo}" rev-parse --git-dir >/dev/null 2>&1; then
+                printf '%s\n' "${cache_repo}"
+                return 0
+            fi
+        fi
+    done
+
+    return 1
+}
+
+run_west_update() {
+    if [ "${WEST_OFFLINE_MODE}" != true ]; then
+        west update "$@"
+        return
+    fi
+
+    # West refreshes auto-caches before use, so redirect those fetches locally.
+    (
+        local info_file
+        local cached_url
+        local cache_repo
+        local mapping_count="${GIT_CONFIG_COUNT:-0}"
+        local -a info_files=("${WEST_CACHE_DIR}"/*/*.info)
+
+        case "${mapping_count}" in
+            '') mapping_count=0 ;;
+            *[!0-9]*)
+                echo "[ERROR] Invalid GIT_CONFIG_COUNT: ${mapping_count}" >&2
+                return 1
+                ;;
+        esac
+        mapping_count=$((10#${mapping_count}))
+
+        for info_file in "${info_files[@]}"; do
+            [ -f "${info_file}" ] || continue
+            cached_url=$(sed -n 's/^- Project Url:[[:space:]]*//p' "${info_file}")
+            [ -n "${cached_url}" ] || continue
+
+            cache_repo="${info_file%.info}"
+            if ! git --git-dir="${cache_repo}" rev-parse --git-dir >/dev/null 2>&1; then
+                continue
+            fi
+
+            export "GIT_CONFIG_KEY_${mapping_count}=url.file://${cache_repo}.insteadOf"
+            export "GIT_CONFIG_VALUE_${mapping_count}=${cached_url}"
+            mapping_count=$((mapping_count + 1))
+        done
+
+        export GIT_CONFIG_COUNT="${mapping_count}"
+        echo "[WARNING] Remote unavailable; using matching local West caches for west update." >&2
+        west update "$@"
+    )
+}
+
+checkout_local_cached_revision() {
+    local repo_path="$1"
+    local remote_name="$2"
+    local remote_url="$3"
+    local revision="$4"
+    local project_name="${repo_path##*/}"
+    local cache_repo
+    local cache_remote="${remote_name:-west-cache}"
+    local cached_commit
+
+    WEST_OFFLINE_MODE=true
+    echo "[WARNING] Remote unavailable for ${project_name}; checking local checkout and West cache for '${revision}'." >&2
+
+    if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
+        git -C "${repo_path}" switch "${revision}"
+        return 0
+    fi
+
+    if [ -n "${remote_name}" ] &&
+        git -C "${repo_path}" show-ref --verify --quiet "refs/remotes/${remote_name}/${revision}"; then
+        git -C "${repo_path}" switch --create "${revision}" --track "${remote_name}/${revision}"
+        return 0
+    fi
+
+    if git -C "${repo_path}" show-ref --verify --quiet "refs/tags/${revision}"; then
+        git -C "${repo_path}" switch --detach "${revision}"
+        return 0
+    fi
+
+    if git -C "${repo_path}" rev-parse --verify --quiet "${revision}^{commit}" >/dev/null; then
+        git -C "${repo_path}" switch --detach "${revision}"
+        return 0
+    fi
+
+    if ! cache_repo=$(find_auto_cache_repo "${project_name}" "${remote_url}"); then
+        echo "[ERROR] Revision '${revision}' is not available in the local checkout or matching West cache for ${project_name}" >&2
+        return 1
+    fi
+
+    if git --git-dir="${cache_repo}" show-ref --verify --quiet "refs/heads/${revision}"; then
+        git -C "${repo_path}" fetch "${cache_repo}" \
+            "+refs/heads/${revision}:refs/remotes/${cache_remote}/${revision}"
+        if [ -n "${remote_name}" ]; then
+            git -C "${repo_path}" switch --create "${revision}" --track "${cache_remote}/${revision}"
+        else
+            git -C "${repo_path}" switch --create "${revision}" --no-track "${cache_remote}/${revision}"
+        fi
+        return 0
+    fi
+
+    if git --git-dir="${cache_repo}" show-ref --verify --quiet "refs/tags/${revision}"; then
+        git -C "${repo_path}" fetch "${cache_repo}" \
+            "+refs/tags/${revision}:refs/tags/${revision}"
+        git -C "${repo_path}" switch --detach "${revision}"
+        return 0
+    fi
+
+    if cached_commit=$(git --git-dir="${cache_repo}" rev-parse --verify --quiet "${revision}^{commit}"); then
+        git -C "${repo_path}" fetch "${cache_repo}" "${cached_commit}"
+        git -C "${repo_path}" switch --detach FETCH_HEAD
+        return 0
+    fi
+
+    echo "[ERROR] Revision '${revision}' is not available in the matching West cache for ${project_name}" >&2
+    return 1
+}
+
 ensure_git_remote() {
     local repo_path="$1"
     local remote_name="$2"
@@ -467,11 +603,21 @@ checkout_manifest_revision() {
         ensure_git_remote "${repo_path}" "${remote_name}" "${remote_url}"
     fi
 
-    if branch_ref=$(git ls-remote --heads "${remote_target}" "refs/heads/${revision}") &&
-        [ -n "${branch_ref}" ]; then
+    if ! branch_ref=$(git -C "${repo_path}" ls-remote --heads "${remote_target}" "refs/heads/${revision}" 2>/dev/null); then
+        checkout_local_cached_revision "${repo_path}" "${remote_name}" "${remote_url}" "${revision}"
+        return
+    fi
+
+    if [ -n "${branch_ref}" ]; then
         if [ -n "${remote_name}" ]; then
-            git -C "${repo_path}" fetch "${remote_name}" \
-                "+refs/heads/${revision}:refs/remotes/${remote_name}/${revision}"
+            if ! git -C "${repo_path}" fetch "${remote_name}" \
+                "+refs/heads/${revision}:refs/remotes/${remote_name}/${revision}"; then
+                if ! git -C "${repo_path}" ls-remote "${remote_target}" >/dev/null 2>&1; then
+                    checkout_local_cached_revision "${repo_path}" "${remote_name}" "${remote_url}" "${revision}"
+                    return
+                fi
+                return 1
+            fi
             if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
                 git -C "${repo_path}" switch "${revision}"
                 git -C "${repo_path}" merge --ff-only "refs/remotes/${remote_name}/${revision}"
@@ -480,7 +626,13 @@ checkout_manifest_revision() {
                     "${remote_name}/${revision}"
             fi
         else
-            git -C "${repo_path}" fetch "${remote_target}" "refs/heads/${revision}"
+            if ! git -C "${repo_path}" fetch "${remote_target}" "refs/heads/${revision}"; then
+                if ! git -C "${repo_path}" ls-remote "${remote_target}" >/dev/null 2>&1; then
+                    checkout_local_cached_revision "${repo_path}" "${remote_name}" "${remote_url}" "${revision}"
+                    return
+                fi
+                return 1
+            fi
             if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
                 git -C "${repo_path}" switch "${revision}"
                 git -C "${repo_path}" merge --ff-only FETCH_HEAD
@@ -491,14 +643,30 @@ checkout_manifest_revision() {
         return
     fi
 
-    if tag_ref=$(git ls-remote --tags "${remote_target}" "refs/tags/${revision}") &&
-        [ -n "${tag_ref}" ]; then
-        git -C "${repo_path}" fetch "${remote_target}" "refs/tags/${revision}"
+    if ! tag_ref=$(git -C "${repo_path}" ls-remote --tags "${remote_target}" "refs/tags/${revision}" 2>/dev/null); then
+        checkout_local_cached_revision "${repo_path}" "${remote_name}" "${remote_url}" "${revision}"
+        return
+    fi
+
+    if [ -n "${tag_ref}" ]; then
+        if ! git -C "${repo_path}" fetch "${remote_target}" "refs/tags/${revision}"; then
+            if ! git -C "${repo_path}" ls-remote "${remote_target}" >/dev/null 2>&1; then
+                checkout_local_cached_revision "${repo_path}" "${remote_name}" "${remote_url}" "${revision}"
+                return
+            fi
+            return 1
+        fi
         git -C "${repo_path}" switch --detach FETCH_HEAD
         return
     fi
 
-    git -C "${repo_path}" fetch "${remote_target}" "${revision}"
+    if ! git -C "${repo_path}" fetch "${remote_target}" "${revision}"; then
+        if ! git -C "${repo_path}" ls-remote "${remote_target}" >/dev/null 2>&1; then
+            checkout_local_cached_revision "${repo_path}" "${remote_name}" "${remote_url}" "${revision}"
+            return
+        fi
+        return 1
+    fi
     git -C "${repo_path}" switch --detach FETCH_HEAD
 }
 
@@ -626,18 +794,18 @@ if [ "${DO_UPDATE}" = true ]; then
 fi
 
 if [ "$DO_UPDATE" = true ]; then
-    mkdir -p "${WORKSPACE_DIR}/.cache/west"
-    west config --local update.auto-cache "${WORKSPACE_DIR}/.cache/west"
+    mkdir -p "${WEST_CACHE_DIR}"
+    west config --local update.auto-cache "${WEST_CACHE_DIR}"
     west config --local update.narrow true
     echo '--------------------------------------------------------------------------------'
     west config manifest.path app
-    west update --fetch-opt=--depth=1
+    run_west_update --fetch-opt=--depth=1
 
     if [ "${HAS_ZEPHYR}" -gt 0 ]; then
         echo '--------------------------------------------------------------------------------'
         echo "Update manifest path and Zephyr..."
         west config manifest.path "${CONFIG_NAME}"
-        west update zephyr --fetch-opt=--depth=1
+        run_west_update zephyr --fetch-opt=--depth=1
     fi
     west config manifest.path app
     if [ -d "${ZEPHYR_DIR}" ]; then
