@@ -628,15 +628,16 @@ fi
 if [ "$DO_UPDATE" = true ]; then
     mkdir -p "${WORKSPACE_DIR}/.cache/west"
     west config --local update.auto-cache "${WORKSPACE_DIR}/.cache/west"
+    west config --local update.narrow true
     echo '--------------------------------------------------------------------------------'
     west config manifest.path app
-    west update
+    west update --fetch-opt=--depth=1
 
     if [ "${HAS_ZEPHYR}" -gt 0 ]; then
         echo '--------------------------------------------------------------------------------'
         echo "Update manifest path and Zephyr..."
         west config manifest.path "${CONFIG_NAME}"
-        west update zephyr
+        west update zephyr --fetch-opt=--depth=1
     fi
     west config manifest.path app
     if [ -d "${ZEPHYR_DIR}" ]; then
