@@ -1,41 +1,149 @@
-# My zmk-projects to build on my local env.
+# My zmk-projects to build on my local env: Mac Native.
+
+日本語版: [README_ja.md](README_ja.md)
 
 ## My Environment
 
-- Mac : MacBook Air M2
-- Native (Not use docker)
+- Mac Native (Not use docker)
+- Bash 4.3 or newer
+- [mikefarah/yq](https://github.com/mikefarah/yq) v4
 
 ## Directory Structure
 
 ```
 zmk-projects/
-  |-tools/
-    |-autoenv/
-    |-<keyboards>/
-      |-build.sh
-      |-flash.sh
-  |-zmk/
-    |-.venv_main/       # for main branch
-    |-.venv/            # for 0.3 branch
-  |-modules/
-  |-config/
+  |-tools/build.sh
+  |-zmk/                # ZMK source checkout
+  |-modules/            # module checkouts
+  |-config/             # Keyboard configuration repositories
+  |-.cache/
+    |-venvs/            # Zephyr-revision-specific Python virtual environments
+    |-west/             # West update cache
   |-zephyr-sdk/
-    |-zephyr-sdk-0.16.3/ # for 0.3 branch
-    |-zephyr-sdk-0.17.0/ # for main branch
+    |-zephyr-sdk-<version>/
 ```
+
+### What belongs in `config/` and `modules/`
+
+- `config/` contains keyboard configuration repositories. A buildable
+  repository has a workflow under `.github/workflows/`, a ZMK configuration
+  directory (usually `config/`), a build matrix (usually `build.yaml`), and a
+  West manifest (usually `config/west.yml`).
+- `modules/` contains ZMK/Zephyr module repositories referenced by the
+  configuration's West manifest, including modules in imported manifests.
+  `build.sh --update` clones missing modules and checks out the manifest
+  revisions in existing repositories.
+- `zmk/` must contain the ZMK source checkout before running the build script.
+  The script does not clone this initial source checkout.
+
+### Required ZMK setup
+
+Before using this script, complete steps 1 (**Install Zephyr Dependencies**) and
+2 (**Source Code**) of the ZMK Mac Native Setup. In particular, the ZMK source
+must already exist in `zmk/`.
+
+Step 3 (**Get Zephyr and install Python dependencies**) does not need to be run
+manually. Run `build.sh --update` instead; it provisions the revision-specific
+Python environment, initializes/updates the West workspace, installs Python
+dependencies, and installs the required Zephyr SDK if it is missing.
 
 ## How to build
 
-```
-% cd zmk/app
-```
+Run `build.sh` from the `zmk` directory. The workflow or project path
+is resolved relative to the `zmk` directory.
 
-by autoenv, user have to select zmk version.
-
-```
-% ../../tools/<keyboards>/build.sh
-```
+Build from one workflow:
 
 ```
-% ../../tools/<keyboards>/flash.sh
+../tools/build.sh ../config/zmk-config-dotmatrix40W/.github/workflows/build.yml
 ```
+
+Build every `build*.yml` workflow in a project's `.github/workflows` directory:
+
+```
+../tools/build.sh ../config/zmk-config-dotmatrix40W
+```
+
+Use `--help` (or `-h`) to display usage and all available options:
+
+```
+../tools/build.sh --help
+```
+
+| Option | Description |
+| --- | --- |
+| `-u`, `--update` | Create or update and activate the Zephyr-revision-specific virtual environment, and update workspace dependencies before building. |
+| `-p`, `--pristine` | Run `west build -p always` for a pristine build. |
+| `-q`, `--quiet` | Pass `-q` to West and silence SDK download progress. |
+| `-f`, `--flash` | Flash firmware after building. If multiple firmware images are built, select one interactively (`q` cancels). This option is disabled for a project directory containing multiple build workflows. |
+
+For example, provision/update the environment and build a project:
+
+```
+../tools/build.sh --update ../config/zmk-config-dotmatrix40W
+```
+
+## How `build.sh` selects and builds targets
+
+The script reads these optional values from the selected workflow's
+`jobs.build.with`:
+
+- `config_path`: configuration directory, relative to the configuration
+  repository root. Defaults to `config`.
+- `build_matrix_path`: build matrix file, relative to the configuration
+  repository root. Defaults to `build.yaml`.
+
+The build matrix's `include` list defines the targets. Each entry needs `board`
+and can also specify `shield`, `snippet`, `artifact-name`, and `cmake-args`
+(either a string or a list of strings). The script runs one `west build` for
+each entry with a board. The build directory is `build/<artifact-name>` when
+specified, otherwise it is based on the shield or board. It passes the selected
+configuration as `ZMK_CONFIG`, adds the directory containing that configuration
+as the board, snippet, and devicetree root, and only passes `-DSHIELD` when a
+shield is specified.
+
+The selected configuration directory's `west.yml` (usually `config/west.yml`)
+selects the ZMK revision and declares module dependencies. The script resolves
+those modules (including imported manifests) into `modules/` and supplies them
+to the build through `ZMK_EXTRA_MODULES`. If the configuration repository has a
+`zephyr/module.yml` with a `build.cmake` entry, that repository is also included
+as a module; it does not need to list itself in `west.yml`.
+
+Source versions come from the manifest, not from `build.yaml`: the `zmk`
+project's `revision` selects ZMK, while the `zephyr` project's `revision`
+selects Zephyr when present. With `--update`, a revision matching a remote
+branch is checked out as a branch; tags and other revisions are checked out at
+their fetched commit. The build matrix selects board targets, not source
+versions.
+
+The Zephyr revision is read from the selected configuration directory's
+`west.yml` when that manifest declares Zephyr. Otherwise, the script reads it
+from the selected ZMK checkout's `app/west.yml`. This revision determines the
+virtual environment name under `.cache/venvs/`, so projects using different
+Zephyr revisions use separate environments. The matching environment is
+activated for the build even when `--update` is not specified.
+
+### What `--update` does
+
+`--update` synchronizes the workspace before building:
+
+1. Switches the ZMK checkout to the revision declared in the configuration's
+   `west.yml`, and clones/switches its module dependencies in `modules/`.
+2. Creates and activates `.cache/venvs/zephyr-<revision>` if it does not exist.
+   It installs `west` when creating the environment, and initializes the local
+   West workspace if it has not already been initialized.
+3. Configures the local West update cache at `.cache/west`, runs `west update`,
+   and updates Zephyr from the configuration manifest if it declares Zephyr
+   directly.
+4. When the Zephyr dependency marker does not match the selected Zephyr
+   checkout, exports Zephyr and installs its Python dependencies. Zephyr 4 or
+   newer uses `west packages pip --install`; older versions use Zephyr's
+   `requirements-base.txt` and `requirements-extras.txt`. It also installs
+   `setuptools<81` for Nanopb compatibility.
+5. Reads the SDK version from Zephyr's `SDK_VERSION` (or uses `0.16.3` if the
+   file is absent). If that SDK is not already installed under `zephyr-sdk/`,
+   it downloads, verifies, and installs it.
+
+Without `--update`, the West workspace, matching virtual environment and
+dependencies, and the required SDK must already be present. The script checks
+these prerequisites and reports when `--update` is needed.
