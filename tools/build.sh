@@ -311,54 +311,244 @@ if [ -f "${LOCAL_MODULE_YML}" ]; then
     fi
 fi
 
-ZMK_PROJECT_COUNT=$(yq -r '[.manifest.projects[] | select(.name == "zmk")] | length' "${WEST_YML}")
-if [ "${ZMK_PROJECT_COUNT}" -ne 1 ]; then
-    echo "[ERROR] Expected exactly one zmk project in ${WEST_YML}" >&2
-    exit 1
-fi
+manifest_project_count() {
+    YQ_PROJECT_NAME="$2" yq -r '
+        [.manifest.projects[] | select(.name == strenv(YQ_PROJECT_NAME))] | length
+    ' "$1"
+}
 
-ZMK_PROJECT=$(yq -r '
-    .manifest as $manifest |
-    $manifest.projects[] |
-    . as $project |
-    select($project.name == "zmk") |
-    [
-        (
-            if ($project.url // "") != "" then
-                $project.url
+read_manifest_project() {
+    local manifest_path="$1"
+    local project_name="$2"
+    local project_count
+    local remote_url_base
+
+    project_count=$(manifest_project_count "${manifest_path}" "${project_name}")
+    if [ "${project_count}" -ne 1 ]; then
+        echo "[ERROR] Expected exactly one '${project_name}' project in ${manifest_path}" >&2
+        return 1
+    fi
+
+    PROJECT_URL=$(YQ_PROJECT_NAME="${project_name}" yq -r '
+        (.manifest // {}) as $manifest |
+        $manifest.projects[] |
+        select(.name == strenv(YQ_PROJECT_NAME)) |
+        (.url // "")
+    ' "${manifest_path}")
+    PROJECT_REMOTE=$(YQ_PROJECT_NAME="${project_name}" yq -r '
+        (.manifest // {}) as $manifest |
+        $manifest.projects[] |
+        select(.name == strenv(YQ_PROJECT_NAME)) |
+        (.remote // $manifest.defaults.remote // "")
+    ' "${manifest_path}")
+    PROJECT_REVISION=$(YQ_PROJECT_NAME="${project_name}" yq -r '
+        (.manifest // {}) as $manifest |
+        $manifest.projects[] |
+        select(.name == strenv(YQ_PROJECT_NAME)) |
+        (.revision // $manifest.defaults.revision // "")
+    ' "${manifest_path}")
+    PROJECT_PATH=$(YQ_PROJECT_NAME="${project_name}" yq -r '
+        (.manifest // {}) as $manifest |
+        $manifest.projects[] |
+        select(.name == strenv(YQ_PROJECT_NAME)) |
+        (.path // .name)
+    ' "${manifest_path}")
+    PROJECT_REPO_PATH=$(YQ_PROJECT_NAME="${project_name}" yq -r '
+        (.manifest // {}) as $manifest |
+        $manifest.projects[] |
+        select(.name == strenv(YQ_PROJECT_NAME)) |
+        (."repo-path" // .name)
+    ' "${manifest_path}")
+
+    if [ -z "${PROJECT_URL}" ]; then
+        if [ -z "${PROJECT_REMOTE}" ]; then
+            echo "[ERROR] Cannot resolve remote or URL for '${project_name}' in ${manifest_path}" >&2
+            return 1
+        fi
+
+        remote_url_base=$(YQ_REMOTE_NAME="${PROJECT_REMOTE}" yq -r '
+            (.manifest.remotes // [])[] |
+            select(.name == strenv(YQ_REMOTE_NAME)) |
+            ."url-base"
+        ' "${manifest_path}")
+        if [ -z "${remote_url_base}" ] || [ "${remote_url_base}" = "null" ]; then
+            echo "[ERROR] Cannot resolve remote '${PROJECT_REMOTE}' in ${manifest_path}" >&2
+            return 1
+        fi
+        PROJECT_URL="${remote_url_base%/}/${PROJECT_REPO_PATH}"
+    fi
+
+    if [ -z "${PROJECT_REVISION}" ] || [ -z "${PROJECT_PATH}" ]; then
+        echo "[ERROR] Cannot resolve revision or path for '${project_name}' in ${manifest_path}" >&2
+        return 1
+    fi
+}
+
+normalize_git_url() {
+    local url="$1"
+    url="${url%/}"
+    url="${url%.git}"
+    printf '%s' "${url}"
+}
+
+ensure_git_remote() {
+    local repo_path="$1"
+    local remote_name="$2"
+    local remote_url="$3"
+    local existing_url
+
+    [ -z "${remote_name}" ] && return 0
+    if ! git -C "${repo_path}" rev-parse --git-dir >/dev/null 2>&1; then
+        echo "[ERROR] Not a Git repository: ${repo_path}" >&2
+        return 1
+    fi
+
+    if git -C "${repo_path}" remote get-url "${remote_name}" >/dev/null 2>&1; then
+        existing_url=$(git -C "${repo_path}" remote get-url "${remote_name}")
+        if [ "$(normalize_git_url "${existing_url}")" != "$(normalize_git_url "${remote_url}")" ]; then
+            echo "[ERROR] Git remote '${remote_name}' in ${repo_path} points to ${existing_url}, expected ${remote_url}" >&2
+            return 1
+        fi
+    else
+        echo "Add Git remote ${remote_name} to ${repo_path}"
+        git -C "${repo_path}" remote add "${remote_name}" "${remote_url}"
+    fi
+}
+
+checkout_manifest_revision() {
+    local repo_path="$1"
+    local remote_name="$2"
+    local remote_url="$3"
+    local revision="$4"
+    local remote_target="${remote_name:-${remote_url}}"
+    local branch_ref
+    local tag_ref
+
+    if [ -n "${remote_name}" ]; then
+        ensure_git_remote "${repo_path}" "${remote_name}" "${remote_url}"
+    fi
+
+    if branch_ref=$(git ls-remote --heads "${remote_target}" "refs/heads/${revision}") &&
+        [ -n "${branch_ref}" ]; then
+        if [ -n "${remote_name}" ]; then
+            git -C "${repo_path}" fetch "${remote_name}" \
+                "+refs/heads/${revision}:refs/remotes/${remote_name}/${revision}"
+            if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
+                git -C "${repo_path}" switch "${revision}"
+                git -C "${repo_path}" merge --ff-only "refs/remotes/${remote_name}/${revision}"
             else
-                (
-                    ([
-                        $manifest.remotes[] |
-                        select(.name == ($project.remote // $manifest.defaults.remote)) |
-                        ."url-base"
-                    ][0] // "") +
-                    "/zmk"
-                )
-            end
-        ),
-        ($project.revision // $manifest.defaults.revision // "main")
-    ] | @tsv
-' "${WEST_YML}")
+                git -C "${repo_path}" switch --create "${revision}" --track \
+                    "${remote_name}/${revision}"
+            fi
+        else
+            git -C "${repo_path}" fetch "${remote_target}" "refs/heads/${revision}"
+            if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
+                git -C "${repo_path}" switch "${revision}"
+                git -C "${repo_path}" merge --ff-only FETCH_HEAD
+            else
+                git -C "${repo_path}" switch --create "${revision}" FETCH_HEAD
+            fi
+        fi
+        return
+    fi
 
-IFS=$'\t' read -r ZMK_URL ZMK_REVISION <<< "${ZMK_PROJECT}"
-if [ -z "${ZMK_URL}" ] || [ -z "${ZMK_REVISION}" ]; then
-    echo "[ERROR] Cannot resolve ZMK URL or revision from ${WEST_YML}" >&2
+    if tag_ref=$(git ls-remote --tags "${remote_target}" "refs/tags/${revision}") &&
+        [ -n "${tag_ref}" ]; then
+        git -C "${repo_path}" fetch "${remote_target}" "refs/tags/${revision}"
+        git -C "${repo_path}" switch --detach FETCH_HEAD
+        return
+    fi
+
+    git -C "${repo_path}" fetch "${remote_target}" "${revision}"
+    git -C "${repo_path}" switch --detach FETCH_HEAD
+}
+
+manifest_project_path() {
+    local project_path="$1"
+    if [[ "${project_path}" = /* ]]; then
+        printf '%s' "${project_path}"
+    else
+        printf '%s/%s' "${ZMK_DIR}" "${project_path}"
+    fi
+}
+
+read_manifest_project "${WEST_YML}" zmk
+ZMK_URL="${PROJECT_URL}"
+ZMK_REMOTE="${PROJECT_REMOTE}"
+ZMK_REVISION="${PROJECT_REVISION}"
+
+HAS_ZEPHYR=$(yq -r '[.manifest.projects[] | select(.name == "zephyr")] | length' "${WEST_YML}")
+if [ "${HAS_ZEPHYR}" -gt 1 ]; then
+    echo "[ERROR] Expected at most one zephyr project in ${WEST_YML}" >&2
     exit 1
 fi
 
-HAS_ZEPHYR=$(yq -r '
-    [.manifest.projects[].name == "zephyr"] | any
-' "${WEST_YML}")
+if [ "${DO_UPDATE}" = true ] &&
+    [ -e "${ZMK_DIR}/.west" ] &&
+    [ ! -f "${ZMK_DIR}/.west/config" ]; then
+    echo "[ERROR] Incomplete West workspace: ${ZMK_DIR}/.west exists without config" >&2
+    exit 1
+fi
 
-case "${ZMK_REVISION}" in
-    v0.3-branch|v0.3|v0.3.0)
-        VENV_DIR="${ZMK_DIR}/.venv_v0.3"
-        ;;
-    *)
-        VENV_DIR="${ZMK_DIR}/.venv"
-        ;;
-esac
+if [ "${DO_UPDATE}" = true ]; then
+    ensure_git_remote "${ZMK_DIR}" "${ZMK_REMOTE}" "${ZMK_URL}"
+    echo "Update workspace ZMK to ${ZMK_REVISION}..."
+    checkout_manifest_revision "${ZMK_DIR}" "${ZMK_REMOTE}" "${ZMK_URL}" "${ZMK_REVISION}"
+    if [ "${HAS_ZEPHYR}" -gt 0 ]; then
+        ZEPHYR_MANIFEST="${WEST_YML}"
+    else
+        ZEPHYR_MANIFEST="${ZMK_DIR}/app/west.yml"
+    fi
+elif [ -f "${ZMK_DIR}/.west/config" ]; then
+    ACTIVE_MANIFEST_PATH=$(git config -f "${ZMK_DIR}/.west/config" manifest.path || true)
+    ACTIVE_MANIFEST_YML="${ZMK_DIR}/${ACTIVE_MANIFEST_PATH}/west.yml"
+    if [ -f "${ACTIVE_MANIFEST_YML}" ] &&
+        [ "$(manifest_project_count "${ACTIVE_MANIFEST_YML}" zephyr)" -gt 0 ]; then
+        ZEPHYR_MANIFEST="${ACTIVE_MANIFEST_YML}"
+    else
+        ZEPHYR_MANIFEST="${ZMK_DIR}/app/west.yml"
+    fi
+else
+    echo "[ERROR] West workspace is not initialized in ${ZMK_DIR}; run with -u first" >&2
+    exit 1
+fi
+
+if [ ! -f "${ZEPHYR_MANIFEST}" ]; then
+    echo "[ERROR] Zephyr manifest not found: ${ZEPHYR_MANIFEST}" >&2
+    exit 1
+fi
+read_manifest_project "${ZEPHYR_MANIFEST}" zephyr
+ZEPHYR_URL="${PROJECT_URL}"
+ZEPHYR_REMOTE="${PROJECT_REMOTE}"
+ZEPHYR_REVISION="${PROJECT_REVISION}"
+ZEPHYR_DIR=$(manifest_project_path "${PROJECT_PATH}")
+
+if [ "${DO_UPDATE}" = true ] && [ -d "${ZEPHYR_DIR}" ]; then
+    ensure_git_remote "${ZEPHYR_DIR}" "${ZEPHYR_REMOTE}" "${ZEPHYR_URL}"
+fi
+
+VENV_REVISION="${ZEPHYR_REVISION//\//~}"
+VENV_REVISION="${VENV_REVISION//[^a-zA-Z0-9._+-]/_}"
+VENV_DIR="${WORKSPACE_DIR}/.cache/venvs/zephyr-${VENV_REVISION}"
+VENV_CREATED=false
+
+if [ ! -d "${VENV_DIR}" ]; then
+    if [ "${DO_UPDATE}" != true ]; then
+        echo "[ERROR] Virtual environment not found for Zephyr revision '${ZEPHYR_REVISION}': ${VENV_DIR}" >&2
+        echo "Run this build with -u to create and provision it." >&2
+        exit 1
+    fi
+
+    echo "Create virtual environment for Zephyr ${ZEPHYR_REVISION}: ${VENV_DIR}"
+    mkdir -p "$(dirname "${VENV_DIR}")"
+    python3 -m venv "${VENV_DIR}"
+    VENV_CREATED=true
+fi
+
+if [ ! -f "${VENV_DIR}/bin/activate" ]; then
+    echo "[ERROR] Virtual environment is incomplete: ${VENV_DIR}" >&2
+    exit 1
+fi
 
 if [ "${VIRTUAL_ENV:-}" != "${VENV_DIR}" ]; then
     if [ -n "${VIRTUAL_ENV:-}" ]; then
@@ -381,44 +571,181 @@ if [ "${VIRTUAL_ENV:-}" != "${VENV_DIR}" ]; then
     source "${VENV_DIR}/bin/activate"
 fi
 
-if [ "$DO_UPDATE" = true ]; then
-    echo "Update workspace ZMK to ${ZMK_REVISION}..."
-    git -C "${ZMK_DIR}" fetch "${ZMK_URL}" "${ZMK_REVISION}"
-    git -C "${ZMK_DIR}" checkout --detach FETCH_HEAD
+if [ "${VENV_CREATED}" = true ]; then
+    python -m pip install west
+fi
+if ! command -v west >/dev/null 2>&1; then
+    echo "[ERROR] west is not available in ${VENV_DIR}; run with -u to provision the environment" >&2
+    exit 1
+fi
 
-    # to updaate zmk
+if [ "${DO_UPDATE}" = true ]; then
+    if [ ! -f "${ZMK_DIR}/.west/config" ]; then
+        echo "Initialize West workspace from app..."
+        (cd "${ZMK_DIR}" && west init -l app)
+    fi
+fi
+
+if [ "$DO_UPDATE" = true ]; then
+    mkdir -p "${WORKSPACE_DIR}/.cache/west"
+    west config --local update.auto-cache "${WORKSPACE_DIR}/.cache/west"
     echo '--------------------------------------------------------------------------------'
     west config manifest.path app
     west update
-    # west zephyr-export
 
-    if [ "${HAS_ZEPHYR}" = "true" ]; then
+    if [ "${HAS_ZEPHYR}" -gt 0 ]; then
         echo '--------------------------------------------------------------------------------'
         echo "Update manifest path and Zephyr..."
         west config manifest.path "${CONFIG_NAME}"
-        # west update --group-filter="-dev"
         west update zephyr
-        # west zephyr-export
-
-        # revert manifest.path
-        west config manifest.path app
-    else
-        echo "Skip Zephyr update: no zephyr project in west.yml"
+    fi
+    west config manifest.path app
+    if [ -d "${ZEPHYR_DIR}" ]; then
+        ensure_git_remote "${ZEPHYR_DIR}" "${ZEPHYR_REMOTE}" "${ZEPHYR_URL}"
     fi
 else
     echo "Skip west update"
 fi
 
+if ! git -C "${ZEPHYR_DIR}" rev-parse --git-dir >/dev/null 2>&1; then
+    echo "[ERROR] Zephyr project is not available at ${ZEPHYR_DIR}" >&2
+    exit 1
+fi
+
 cd "${ZMK_DIR}/app"
 
-SDK_VER_FILE="${ZMK_DIR}/zephyr/SDK_VERSION"
+ZEPHYR_COMMIT=$(git -C "${ZEPHYR_DIR}" rev-parse HEAD)
+VENV_ZEPHYR_MARKER="${VENV_DIR}/.zephyr-commit"
+PREVIOUS_ZEPHYR_COMMIT=""
+if [ -f "${VENV_ZEPHYR_MARKER}" ]; then
+    PREVIOUS_ZEPHYR_COMMIT=$(<"${VENV_ZEPHYR_MARKER}")
+fi
+if [ "${PREVIOUS_ZEPHYR_COMMIT}" != "${ZEPHYR_COMMIT}" ]; then
+    if [ "${DO_UPDATE}" != true ]; then
+        echo "[ERROR] Virtual environment dependencies do not match Zephyr ${ZEPHYR_COMMIT}" >&2
+        echo "Run this build with -u to synchronize them." >&2
+        exit 1
+    fi
+
+    echo "Export Zephyr and install Python dependencies..."
+    west zephyr-export
+    ZEPHYR_VERSION_MAJOR=$(awk -F= '
+        /^[[:space:]]*VERSION_MAJOR[[:space:]]*=/ {
+            gsub(/[[:space:]]/, "", $2)
+            print $2
+            exit
+        }
+    ' "${ZEPHYR_DIR}/VERSION")
+    if [[ ! "${ZEPHYR_VERSION_MAJOR}" =~ ^[0-9]+$ ]]; then
+        echo "[ERROR] Cannot read Zephyr VERSION_MAJOR from ${ZEPHYR_DIR}/VERSION" >&2
+        exit 1
+    fi
+
+    if ((ZEPHYR_VERSION_MAJOR >= 4)); then
+        west packages pip --install
+    else
+        python -m pip install \
+            -r "${ZEPHYR_DIR}/scripts/requirements-base.txt" \
+            -r "${ZEPHYR_DIR}/scripts/requirements-extras.txt"
+    fi
+
+    printf '%s\n' "${ZEPHYR_COMMIT}" > "${VENV_ZEPHYR_MARKER}.tmp"
+    mv "${VENV_ZEPHYR_MARKER}.tmp" "${VENV_ZEPHYR_MARKER}"
+fi
+
+SDK_VER_FILE="${ZEPHYR_DIR}/SDK_VERSION"
 if [ -f "${SDK_VER_FILE}" ]; then
-    SDK_VERSION=$(cat "${SDK_VER_FILE}" | tr -d '[:space:]')
+    SDK_VERSION=$(tr -d '[:space:]' < "${SDK_VER_FILE}")
 else
-    echo "Not found SDK_VERSION. Build with default envirionment"
+    echo "Not found SDK_VERSION; use fallback version 0.16.3"
     SDK_VERSION=0.16.3
 fi
-export ZEPHYR_SDK_INSTALL_DIR="${SDK_BASE_PATH}/zephyr-sdk-${SDK_VERSION}"
+if [[ ! "${SDK_VERSION}" =~ ^[0-9]+(\.[0-9]+){1,2}$ ]]; then
+    echo "[ERROR] Invalid SDK version in ${SDK_VER_FILE}: ${SDK_VERSION}" >&2
+    exit 1
+fi
+SDK_INSTALL_DIR="${SDK_BASE_PATH}/zephyr-sdk-${SDK_VERSION}"
+if [ "${DO_UPDATE}" = true ] && [ ! -d "${SDK_INSTALL_DIR}" ]; then
+    if [ "$(uname -s)" != "Darwin" ]; then
+        echo "[ERROR] Automatic Zephyr SDK installation is only supported on macOS" >&2
+        exit 1
+    fi
+
+    case "$(uname -m)" in
+        arm64|aarch64)
+            SDK_HOST_ARCH=aarch64
+            ;;
+        x86_64)
+            SDK_HOST_ARCH=x86_64
+            ;;
+        *)
+            echo "[ERROR] Unsupported macOS architecture: $(uname -m)" >&2
+            exit 1
+            ;;
+    esac
+
+    SDK_ARCHIVE="zephyr-sdk-${SDK_VERSION}_macos-${SDK_HOST_ARCH}.tar.xz"
+    SDK_RELEASE_URL="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v${SDK_VERSION}"
+    SDK_TEMP_DIR=$(mktemp -d "${WORKSPACE_DIR}/.cache/sdk-install.XXXXXX")
+    trap 'rm -rf -- "${SDK_TEMP_DIR}"' EXIT
+    echo "Download Zephyr SDK ${SDK_VERSION}..."
+    curl --fail --location --silent --show-error \
+        "${SDK_RELEASE_URL}/${SDK_ARCHIVE}" \
+        --output "${SDK_TEMP_DIR}/${SDK_ARCHIVE}"
+    curl --fail --location --silent --show-error \
+        "${SDK_RELEASE_URL}/sha256.sum" \
+        --output "${SDK_TEMP_DIR}/sha256.sum"
+
+    EXPECTED_SHA256=$(awk -v archive="${SDK_ARCHIVE}" '$2 == archive { print $1; exit }' \
+        "${SDK_TEMP_DIR}/sha256.sum")
+    if [ -n "${EXPECTED_SHA256}" ]; then
+        ACTUAL_SHA256=$(shasum -a 256 "${SDK_TEMP_DIR}/${SDK_ARCHIVE}" | awk '{print $1}')
+        if [ "${ACTUAL_SHA256}" != "${EXPECTED_SHA256}" ]; then
+            echo "[ERROR] SHA-256 checksum mismatch for ${SDK_ARCHIVE}" >&2
+            exit 1
+        fi
+    else
+        echo "SHA-256 checksum unavailable; verify with the release MD5 checksum."
+        curl --fail --location --silent --show-error \
+            "${SDK_RELEASE_URL}/md5.sum" \
+            --output "${SDK_TEMP_DIR}/md5.sum"
+        EXPECTED_MD5=$(awk -v archive="${SDK_ARCHIVE}" '$2 == archive { print $1; exit }' \
+            "${SDK_TEMP_DIR}/md5.sum")
+        if [ -z "${EXPECTED_MD5}" ]; then
+            echo "[ERROR] No published checksum found for ${SDK_ARCHIVE}" >&2
+            exit 1
+        fi
+        ACTUAL_MD5=$(md5 -q "${SDK_TEMP_DIR}/${SDK_ARCHIVE}")
+        if [ "${ACTUAL_MD5}" != "${EXPECTED_MD5}" ]; then
+            echo "[ERROR] MD5 checksum mismatch for ${SDK_ARCHIVE}" >&2
+            exit 1
+        fi
+    fi
+
+    tar -xJf "${SDK_TEMP_DIR}/${SDK_ARCHIVE}" -C "${SDK_TEMP_DIR}"
+    if [ ! -x "${SDK_TEMP_DIR}/zephyr-sdk-${SDK_VERSION}/setup.sh" ]; then
+        echo "[ERROR] SDK archive did not contain setup.sh for version ${SDK_VERSION}" >&2
+        exit 1
+    fi
+    mkdir -p "${SDK_BASE_PATH}"
+    mv "${SDK_TEMP_DIR}/zephyr-sdk-${SDK_VERSION}" "${SDK_INSTALL_DIR}"
+    if ! "${SDK_INSTALL_DIR}/setup.sh" -c; then
+        echo "[ERROR] Zephyr SDK setup failed for ${SDK_VERSION}" >&2
+        rm -rf -- "${SDK_INSTALL_DIR}"
+        exit 1
+    fi
+elif [ ! -d "${SDK_INSTALL_DIR}" ]; then
+    echo "[ERROR] Zephyr SDK ${SDK_VERSION} is not installed at ${SDK_INSTALL_DIR}" >&2
+    echo "Run this build with -u to install it." >&2
+    exit 1
+fi
+
+if [ ! -x "${SDK_INSTALL_DIR}/setup.sh" ]; then
+    echo "[ERROR] Zephyr SDK installation is incomplete: ${SDK_INSTALL_DIR}" >&2
+    exit 1
+fi
+
+export ZEPHYR_SDK_INSTALL_DIR="${SDK_INSTALL_DIR}"
 export ZEPHYR_TOOLCHAIN_VARIANT=zephyr
 echo "Use Zephyr SDK Version: ${SDK_VERSION}"
 
