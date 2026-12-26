@@ -11,6 +11,7 @@ WORKFLOW_YML_IN=""
 DO_UPDATE=false
 DO_PRISTINE=false
 DO_QUIET=false
+DO_FLASH=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
@@ -26,6 +27,10 @@ while [[ $# -gt 0 ]]; do
             DO_QUIET=true
             shift
             ;;
+        -f)
+            DO_FLASH=true
+            shift
+            ;;
         *)
             if [ -z "$WORKFLOW_YML_IN" ]; then
                 WORKFLOW_YML_IN="$1"
@@ -39,11 +44,14 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ -z "$WORKFLOW_YML_IN" ]; then
-    echo "Usage: $0 [--update] [-p] [-q] <workflow.yml_path|project_dir_path>"
+    echo "Usage: $0 [--update] [-p] [-q] [-f] <workflow.yml_path|project_dir_path>"
     echo "  <path> should be relative path from zmk folder."
     echo "  e.g. (build)  : $0 ../config/zmk-config-A/.github/workflows/build.yml"
     echo "  e.g. (project): $0 ../config/zmk-config-A"
     echo "  e.g. (update) : $0 --update ../config/zmk-config-A/.github/workflows/build.yml"
+    echo "  -p: run west build with -p always"
+    echo "  -q: pass -q to west"
+    echo "  -f: flash after building (disabled for projects with multiple build*.yml workflows)"
     exit 1
 fi
 
@@ -62,6 +70,11 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
         exit 1
     fi
 
+    if [ "${DO_FLASH}" = true ] && [ "${#PROJECT_WORKFLOWS[@]}" -gt 1 ]; then
+        echo "[WARNING] -f is ignored because multiple build*.yml workflows were found in ${PROJECT_DIR}/.github/workflows" >&2
+        DO_FLASH=false
+    fi
+
     FORWARDED_ARGS=()
     if [ "${DO_UPDATE}" = true ]; then
         FORWARDED_ARGS+=(--update)
@@ -71,6 +84,9 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
     fi
     if [ "${DO_QUIET}" = true ]; then
         FORWARDED_ARGS+=(-q)
+    fi
+    if [ "${DO_FLASH}" = true ]; then
+        FORWARDED_ARGS+=(-f)
     fi
 
     for workflow_path in "${PROJECT_WORKFLOWS[@]}"; do
@@ -485,6 +501,87 @@ split_shell_words() {
     fi
 }
 
+flash_firmware() {
+    local firmware_count="${#FIRMWARE_BUILD_DIRS[@]}"
+    local selected_index=0
+    local selection
+    local index
+    local seconds=10
+    local BOOTLOADER_FOUND=false
+    local BOOTLOADER_DIRS=(
+        "/Volumes/NO NAME"
+        "/Volumes/XIAO-SENSE"
+    )
+
+    if [ "${firmware_count}" -eq 0 ]; then
+        echo "[ERROR] No firmware build is available to flash" >&2
+        return 1
+    fi
+
+    if [ "${firmware_count}" -gt 1 ]; then
+        echo "Select firmware to flash:"
+        for ((index = 0; index < firmware_count; index++)); do
+            printf '  %d) %s (%s)\n' \
+                "$((index + 1))" \
+                "${FIRMWARE_LABELS[index]}" \
+                "${FIRMWARE_BUILD_DIRS[index]}"
+        done
+
+        while true; do
+            printf 'Enter a number, or q to quit: '
+            if ! IFS= read -r selection; then
+                echo
+                echo "Flash cancelled."
+                return 0
+            fi
+
+            case "${selection}" in
+                q|Q)
+                    echo "Flash cancelled."
+                    return 0
+                    ;;
+            esac
+
+            if [[ "${selection}" =~ ^[0-9]+$ ]]; then
+                selected_index=$((10#${selection} - 1))
+                if [ "${selected_index}" -ge 0 ] && [ "${selected_index}" -lt "${firmware_count}" ]; then
+                    break
+                fi
+            fi
+            echo "Invalid selection. Choose a listed number or q."
+        done
+    fi
+
+    printf 'Selected firmware: %s (%s)\n' \
+        "${FIRMWARE_LABELS[selected_index]}" \
+        "${FIRMWARE_BUILD_DIRS[selected_index]}"
+
+    while [ "${seconds}" -gt 0 ]; do
+        printf 'Please set bootloader mode within %d sec...\r' "${seconds}"
+        for bootloader_dir in "${BOOTLOADER_DIRS[@]}"; do
+            if [ -e "${bootloader_dir}" ]; then
+                BOOTLOADER_FOUND=true
+                break
+            fi
+        done
+        [ "${BOOTLOADER_FOUND}" = true ] && break
+        sleep 1
+        ((seconds--))
+    done
+
+    echo
+    if [ "${BOOTLOADER_FOUND}" = true ]; then
+        if [ "${DO_QUIET}" = true ]; then
+            west -q flash -d "${FIRMWARE_BUILD_DIRS[selected_index]}"
+        else
+            west flash -d "${FIRMWARE_BUILD_DIRS[selected_index]}"
+        fi
+    else
+        echo "[ERROR] Not found: ${BOOTLOADER_DIRS[*]}" >&2
+        return 1
+    fi
+}
+
 echo "Read build target from build.yaml..."
 BUILD_INCLUDE_TAG=$(yq -r '.include | tag' "${BUILD_YAML_PATH}")
 if [ "${BUILD_INCLUDE_TAG}" != "!!seq" ]; then
@@ -494,6 +591,8 @@ fi
 
 BUILD_TARGET_COUNT=$(yq -r '.include | length' "${BUILD_YAML_PATH}")
 BUILD_TARGET_FOUND=false
+FIRMWARE_BUILD_DIRS=()
+FIRMWARE_LABELS=()
 
 for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
     TARGET_EXPR=".include[${target_index}]"
@@ -570,11 +669,30 @@ for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
 
     echo '--------------------------------------------------------------------------------'
     "${BUILD_COMMAND[@]}"
+
+    if [ "${DO_FLASH}" = true ]; then
+        BUILD_OUTPUT_DIR="build/${OUTPUT_DIR}"
+        FIRMWARE_ALREADY_ADDED=false
+        for existing_build_dir in "${FIRMWARE_BUILD_DIRS[@]}"; do
+            if [ "${existing_build_dir}" = "${BUILD_OUTPUT_DIR}" ]; then
+                FIRMWARE_ALREADY_ADDED=true
+                break
+            fi
+        done
+        if [ "${FIRMWARE_ALREADY_ADDED}" = false ]; then
+            FIRMWARE_BUILD_DIRS+=("${BUILD_OUTPUT_DIR}")
+            FIRMWARE_LABELS+=("${TARGET_ARTIFACT_NAME:-${TARGET_SHIELD:-${TARGET_BOARD}}}")
+        fi
+    fi
 done
 
 if [ "${BUILD_TARGET_FOUND}" = false ]; then
     echo "[ERROR] Not found build target" >&2
     exit 1
+fi
+
+if [ "${DO_FLASH}" = true ]; then
+    flash_firmware
 fi
 
 echo "Completed"
