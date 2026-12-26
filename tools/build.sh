@@ -615,12 +615,13 @@ fi
 cd "${ZMK_DIR}/app"
 
 ZEPHYR_COMMIT=$(git -C "${ZEPHYR_DIR}" rev-parse HEAD)
-VENV_ZEPHYR_MARKER="${VENV_DIR}/.zephyr-commit"
-PREVIOUS_ZEPHYR_COMMIT=""
-if [ -f "${VENV_ZEPHYR_MARKER}" ]; then
-    PREVIOUS_ZEPHYR_COMMIT=$(<"${VENV_ZEPHYR_MARKER}")
+VENV_DEPENDENCY_MARKER="${VENV_DIR}/.zephyr-dependencies"
+EXPECTED_VENV_DEPENDENCY_MARKER="${ZEPHYR_COMMIT}:pkg-resources-compat-v1"
+PREVIOUS_VENV_DEPENDENCY_MARKER=""
+if [ -f "${VENV_DEPENDENCY_MARKER}" ]; then
+    PREVIOUS_VENV_DEPENDENCY_MARKER=$(<"${VENV_DEPENDENCY_MARKER}")
 fi
-if [ "${PREVIOUS_ZEPHYR_COMMIT}" != "${ZEPHYR_COMMIT}" ]; then
+if [ "${PREVIOUS_VENV_DEPENDENCY_MARKER}" != "${EXPECTED_VENV_DEPENDENCY_MARKER}" ]; then
     if [ "${DO_UPDATE}" != true ]; then
         echo "[ERROR] Virtual environment dependencies do not match Zephyr ${ZEPHYR_COMMIT}" >&2
         echo "Run this build with -u to synchronize them." >&2
@@ -649,8 +650,11 @@ if [ "${PREVIOUS_ZEPHYR_COMMIT}" != "${ZEPHYR_COMMIT}" ]; then
             -r "${ZEPHYR_DIR}/scripts/requirements-extras.txt"
     fi
 
-    printf '%s\n' "${ZEPHYR_COMMIT}" > "${VENV_ZEPHYR_MARKER}.tmp"
-    mv "${VENV_ZEPHYR_MARKER}.tmp" "${VENV_ZEPHYR_MARKER}"
+    # Nanopb still imports pkg_resources, which setuptools 81 and newer removed.
+    python -m pip install 'setuptools<81'
+
+    printf '%s\n' "${EXPECTED_VENV_DEPENDENCY_MARKER}" > "${VENV_DEPENDENCY_MARKER}.tmp"
+    mv "${VENV_DEPENDENCY_MARKER}.tmp" "${VENV_DEPENDENCY_MARKER}"
 fi
 
 SDK_VER_FILE="${ZEPHYR_DIR}/SDK_VERSION"
