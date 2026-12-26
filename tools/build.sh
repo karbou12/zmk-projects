@@ -9,11 +9,21 @@ set -e
 
 WORKFLOW_YML_IN=""
 DO_UPDATE=false
+DO_PRISTINE=false
+DO_QUIET=false
 
 while [[ $# -gt 0 ]]; do
     case $1 in
         -u|--update)
             DO_UPDATE=true
+            shift
+            ;;
+        -p)
+            DO_PRISTINE=true
+            shift
+            ;;
+        -q)
+            DO_QUIET=true
             shift
             ;;
         *)
@@ -29,7 +39,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ -z "$WORKFLOW_YML_IN" ]; then
-    echo "Usage: $0 [--update] <workflow.yml_path|project_dir_path>"
+    echo "Usage: $0 [--update] [-p] [-q] <workflow.yml_path|project_dir_path>"
     echo "  <path> should be relative path from zmk folder."
     echo "  e.g. (build)  : $0 ../config/zmk-config-A/.github/workflows/build.yml"
     echo "  e.g. (project): $0 ../config/zmk-config-A"
@@ -52,9 +62,15 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
         exit 1
     fi
 
-    UPDATE_ARGS=()
+    FORWARDED_ARGS=()
     if [ "${DO_UPDATE}" = true ]; then
-        UPDATE_ARGS+=(--update)
+        FORWARDED_ARGS+=(--update)
+    fi
+    if [ "${DO_PRISTINE}" = true ]; then
+        FORWARDED_ARGS+=(-p)
+    fi
+    if [ "${DO_QUIET}" = true ]; then
+        FORWARDED_ARGS+=(-q)
     fi
 
     for workflow_path in "${PROJECT_WORKFLOWS[@]}"; do
@@ -62,7 +78,7 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
         workflow_input="${WORKFLOW_YML_IN%/}/.github/workflows/${workflow_name}"
         printf '\n================================================================================\n'
         printf 'Processing workflow: %s\n' "${workflow_name}"
-        "${SCRIPT_DIR}/build.sh" "${UPDATE_ARGS[@]}" "${workflow_input}"
+        "${SCRIPT_DIR}/build.sh" "${FORWARDED_ARGS[@]}" "${workflow_input}"
     done
     exit 0
 fi
@@ -526,11 +542,15 @@ for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
     printf 'Building: Board=[%s] / Shield=[%s] / Snippet=[%s]\n' \
         "${TARGET_BOARD}" "${TARGET_SHIELD}" "${TARGET_SNIPPET}"
 
-    BUILD_COMMAND=(
-        west build -p always
-        -d "build/${OUTPUT_DIR}"
-        -b "${TARGET_BOARD}"
-    )
+    BUILD_COMMAND=(west)
+    if [ "${DO_QUIET}" = true ]; then
+        BUILD_COMMAND+=(-q)
+    fi
+    BUILD_COMMAND+=(build)
+    if [ "${DO_PRISTINE}" = true ]; then
+        BUILD_COMMAND+=(-p always)
+    fi
+    BUILD_COMMAND+=(-d "build/${OUTPUT_DIR}" -b "${TARGET_BOARD}")
     if [ -n "${TARGET_SNIPPET}" ]; then
         BUILD_COMMAND+=(-S "${TARGET_SNIPPET}")
     fi
