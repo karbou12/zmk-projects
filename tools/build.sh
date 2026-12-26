@@ -994,7 +994,11 @@ for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
         "-DBOARD_ROOT=${BOARD_DIR}"
         "-DSNIPPET_ROOT=${BOARD_DIR}"
         "-DDTS_ROOT=${BOARD_DIR}"
-        "-DSHIELD=${TARGET_SHIELD}"
+    )
+    if [ -n "${TARGET_SHIELD}" ]; then
+        BUILD_COMMAND+=("-DSHIELD=${TARGET_SHIELD}")
+    fi
+    BUILD_COMMAND+=(
         "-DZMK_CONFIG=${CONFIG_DIR}"
         "${TARGET_CMAKE_ARGS[@]}"
     )
