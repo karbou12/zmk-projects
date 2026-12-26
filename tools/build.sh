@@ -13,30 +13,76 @@ DO_PRISTINE=false
 DO_QUIET=false
 DO_FLASH=false
 
+show_help() {
+    cat <<EOF
+Usage: $0 [options] <workflow.yml_path|project_dir_path>
+
+Options:
+  -h, --help       Show this help message and exit.
+  -u, --update     Create or update the Zephyr virtual environment and workspace
+                   dependencies before building.
+  -p, --pristine   Run west build with -p always for a pristine build.
+  -q, --quiet      Pass -q to west and silence SDK download progress.
+  -f, --flash      Flash the firmware after building. For a project directory,
+                   this is disabled when multiple build*.yml workflows exist.
+
+The path should be relative to the zmk folder. A project directory processes
+all .github/workflows/build*.yml files it contains.
+
+Examples:
+  $0 ../config/zmk-config-A/.github/workflows/build.yml
+  $0 --update ../config/zmk-config-A
+  $0 --pristine --quiet --flash ../config/zmk-config-A/.github/workflows/build.yml
+EOF
+}
+
 while [[ $# -gt 0 ]]; do
     case $1 in
+        -h|--help)
+            show_help
+            exit 0
+            ;;
         -u|--update)
             DO_UPDATE=true
             shift
             ;;
-        -p)
+        -p|--pristine)
             DO_PRISTINE=true
             shift
             ;;
-        -q)
+        -q|--quiet)
             DO_QUIET=true
             shift
             ;;
-        -f)
+        -f|--flash)
             DO_FLASH=true
             shift
+            ;;
+        --)
+            shift
+            while [[ $# -gt 0 ]]; do
+                if [ -z "$WORKFLOW_YML_IN" ]; then
+                    WORKFLOW_YML_IN="$1"
+                else
+                    echo "[ERROR] Incorrect argument: $1" >&2
+                    show_help >&2
+                    exit 2
+                fi
+                shift
+            done
+            ;;
+        -*)
+            echo "[ERROR] Unknown option: $1" >&2
+            show_help >&2
+            exit 2
             ;;
         *)
             if [ -z "$WORKFLOW_YML_IN" ]; then
                 WORKFLOW_YML_IN="$1"
             else
-                echo "[ERROR] Incorrect argument: $1"
-                exit 1
+                echo "[ERROR] Incorrect argument: $1" >&2
+                show_help >&2
+                exit 2
             fi
             shift
             ;;
@@ -44,14 +90,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 if [ -z "$WORKFLOW_YML_IN" ]; then
-    echo "Usage: $0 [--update] [-p] [-q] [-f] <workflow.yml_path|project_dir_path>"
-    echo "  <path> should be relative path from zmk folder."
-    echo "  e.g. (build)  : $0 ../config/zmk-config-A/.github/workflows/build.yml"
-    echo "  e.g. (project): $0 ../config/zmk-config-A"
-    echo "  e.g. (update) : $0 --update ../config/zmk-config-A/.github/workflows/build.yml"
-    echo "  -p: run west build with -p always"
-    echo "  -q: pass -q to west"
-    echo "  -f: flash after building (disabled for projects with multiple build*.yml workflows)"
+    show_help
     exit 1
 fi
 
