@@ -1,0 +1,7 @@
+.cache/
+
+# Local ZMK checkouts, configuration repositories, modules, and SDKs
+/zmk/
+/modules/*/
+/config/*/
+/zephyr-sdk/*/
