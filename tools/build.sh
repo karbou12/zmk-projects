@@ -688,11 +688,15 @@ if [ "${DO_UPDATE}" = true ] && [ ! -d "${SDK_INSTALL_DIR}" ]; then
     SDK_RELEASE_URL="https://github.com/zephyrproject-rtos/sdk-ng/releases/download/v${SDK_VERSION}"
     SDK_TEMP_DIR=$(mktemp -d "${WORKSPACE_DIR}/.cache/sdk-install.XXXXXX")
     trap 'rm -rf -- "${SDK_TEMP_DIR}"' EXIT
+    CURL_ARGS=(--fail --location --show-error)
+    if [ "${DO_QUIET}" = true ]; then
+        CURL_ARGS+=(--silent)
+    fi
     echo "Download Zephyr SDK ${SDK_VERSION}..."
-    curl --fail --location --silent --show-error \
+    curl "${CURL_ARGS[@]}" \
         "${SDK_RELEASE_URL}/${SDK_ARCHIVE}" \
         --output "${SDK_TEMP_DIR}/${SDK_ARCHIVE}"
-    curl --fail --location --silent --show-error \
+    curl "${CURL_ARGS[@]}" \
         "${SDK_RELEASE_URL}/sha256.sum" \
         --output "${SDK_TEMP_DIR}/sha256.sum"
 
@@ -706,7 +710,7 @@ if [ "${DO_UPDATE}" = true ] && [ ! -d "${SDK_INSTALL_DIR}" ]; then
         fi
     else
         echo "SHA-256 checksum unavailable; verify with the release MD5 checksum."
-        curl --fail --location --silent --show-error \
+        curl "${CURL_ARGS[@]}" \
             "${SDK_RELEASE_URL}/md5.sum" \
             --output "${SDK_TEMP_DIR}/md5.sum"
         EXPECTED_MD5=$(awk -v archive="${SDK_ARCHIVE}" '$2 == archive { print $1; exit }' \
