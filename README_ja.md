@@ -50,25 +50,26 @@ Python依存パッケージのインストールを行い、Zephyr SDKが未イ�
 
 ## ビルド方法
 
-`zmk` ディレクトリから `build.sh` を実行してください。workflowまたは
-プロジェクトのパスは `zmk` ディレクトリからの相対パスとして解決されます。
+`zmk-projects` ディレクトリから `build.sh` を実行してください。workflowまたは
+プロジェクトのパス引数は `zmk-projects` ディレクトリからの相対パスとして
+解決されます。
 
 workflowを1つ指定してビルド:
 
 ```
-../tools/build.sh ../config/zmk-config-dotmatrix40W/.github/workflows/build.yml
+./tools/build.sh config/zmk-config-dotmatrix40W/.github/workflows/build.yml
 ```
 
 プロジェクト内の `.github/workflows/` にある `build*.yml` をすべてビルド:
 
 ```
-../tools/build.sh ../config/zmk-config-dotmatrix40W
+./tools/build.sh config/zmk-config-dotmatrix40W
 ```
 
 `--help`（または `-h`）で使い方とオプションを表示できます:
 
 ```
-../tools/build.sh --help
+./tools/build.sh --help
 ```
 
 | オプション | 説明 |
@@ -87,7 +88,7 @@ workflowに複数のfirmware targetがある場合も同様に選択します。
 環境を準備・更新してプロジェクトをビルドする例:
 
 ```
-../tools/build.sh --update ../config/zmk-config-dotmatrix40W
+./tools/build.sh --update config/zmk-config-dotmatrix40W
 ```
 
 ## `build.sh` によるtargetの選択とビルド

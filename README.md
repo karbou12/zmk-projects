@@ -49,25 +49,25 @@ dependencies, and installs the required Zephyr SDK if it is missing.
 
 ## How to build
 
-Run `build.sh` from the `zmk` directory. The workflow or project path
-is resolved relative to the `zmk` directory.
+Run `build.sh` from the `zmk-projects` directory. The workflow or project argument is
+resolved relative to the `zmk-projects` directory.
 
 Build from one workflow:
 
 ```
-../tools/build.sh ../config/zmk-config-dotmatrix40W/.github/workflows/build.yml
+./tools/build.sh config/zmk-config-dotmatrix40W/.github/workflows/build.yml
 ```
 
 Build every `build*.yml` workflow in a project's `.github/workflows` directory:
 
 ```
-../tools/build.sh ../config/zmk-config-dotmatrix40W
+./tools/build.sh config/zmk-config-dotmatrix40W
 ```
 
 Use `--help` (or `-h`) to display usage and all available options:
 
 ```
-../tools/build.sh --help
+./tools/build.sh --help
 ```
 
 | Option | Description |
@@ -86,7 +86,7 @@ Entering `a` builds all targets, while `-a` skips both selection prompts.
 For example, provision/update the environment and build a project:
 
 ```
-../tools/build.sh --update ../config/zmk-config-dotmatrix40W
+./tools/build.sh --update config/zmk-config-dotmatrix40W
 ```
 
 ## How `build.sh` selects and builds targets

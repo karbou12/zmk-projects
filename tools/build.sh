@@ -79,12 +79,12 @@ Options:
 
 For multiple workflows or firmware targets, choose a number to select one,
 'a' to build all, or 'q' to quit. Use -a to build all without prompting.
-The path should be relative to the zmk folder.
+The path should be relative to the zmk-projects folder.
 
 Examples:
-  $0 ../config/zmk-config-A/.github/workflows/build.yml
-  $0 --update ../config/zmk-config-A
-  $0 --pristine --quiet --flash ../config/zmk-config-A/.github/workflows/build.yml
+  $0 config/zmk-config-A/.github/workflows/build.yml
+  $0 --update config/zmk-config-A
+  $0 --pristine --quiet --flash config/zmk-config-A/.github/workflows/build.yml
 EOF
 }
 
@@ -155,6 +155,10 @@ WORKSPACE_DIR="$(cd "${SCRIPT_DIR}/.." && pwd)"
 ZMK_DIR="${WORKSPACE_DIR}/zmk"
 WEST_CACHE_DIR="${WORKSPACE_DIR}/.cache/west"
 WEST_OFFLINE_MODE=false
+
+if [[ "${WORKFLOW_YML_IN}" != /* ]]; then
+    WORKFLOW_YML_IN="${WORKSPACE_DIR}/${WORKFLOW_YML_IN}"
+fi
 
 cd "${ZMK_DIR}"
 
