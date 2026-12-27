@@ -74,9 +74,15 @@ workflowを1つ指定してビルド:
 | オプション | 説明 |
 | --- | --- |
 | `-u`, `--update` | Zephyr revisionごとの仮想環境を作成または更新してactivateし、ビルド前にworkspaceの依存関係を更新します。 |
+| `-a`, `--all` | 選択プロンプトを出さず、全workflow・全firmware targetをビルドします。 |
 | `-p`, `--pristine` | pristine buildとして `west build -p always` を実行します。 |
 | `-q`, `--quiet` | Westに `-q` を渡し、SDKダウンロードの進捗表示を抑制します。 |
-| `-f`, `--flash` | ビルド後にファームウェアを書き込みます。複数のファームウェアができた場合は対話形式で選択します（`q`でキャンセル）。プロジェクトディレクトリに複数のbuild workflowがある場合、このオプションは無効です。 |
+| `-f`, `--flash` | ビルド後にファームウェアを書き込みます。targetを1つ選んだ場合はそのfirmwareを直接flashし、全targetをビルドした場合はflashするfirmwareを選択します。複数workflowを含むdirectoryで全workflowを選択した場合は無視します。 |
+
+プロジェクトディレクトリに複数の `build*.yml` workflowがある場合は、
+ビルドするworkflowを選択します。`a` ですべて、`q` で終了します。
+workflowに複数のfirmware targetがある場合も同様に選択します。
+`a` で全targetをビルドし、`-a` を指定すると両方の選択プロンプトを省略します。
 
 環境を準備・更新してプロジェクトをビルドする例:
 
@@ -96,7 +102,7 @@ workflowを1つ指定してビルド:
 ビルドマトリクスの `include` リストでtargetを定義します。各項目には
 `board` が必要で、`shield`、`snippet`、`artifact-name`、`cmake-args`
 （文字列または文字列のリスト）も指定できます。`board` がある各項目に
-対して `west build` を実行します。ビルドディレクトリは
+対して、選択された項目ごとに `west build` を実行します。ビルドディレクトリは
 `artifact-name` があれば `build/<artifact-name>`、なければshieldまたは
 boardをもとに決まります。選択した設定は `ZMK_CONFIG` として渡され、
 設定ディレクトリをboard、snippet、devicetreeの各rootとして追加します。

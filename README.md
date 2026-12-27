@@ -73,9 +73,15 @@ Use `--help` (or `-h`) to display usage and all available options:
 | Option | Description |
 | --- | --- |
 | `-u`, `--update` | Create or update and activate the Zephyr-revision-specific virtual environment, and update workspace dependencies before building. |
+| `-a`, `--all` | Build all workflows and firmware targets without selection prompts. |
 | `-p`, `--pristine` | Run `west build -p always` for a pristine build. |
 | `-q`, `--quiet` | Pass `-q` to West and silence SDK download progress. |
-| `-f`, `--flash` | Flash firmware after building. If multiple firmware images are built, select one interactively (`q` cancels). This option is disabled for a project directory containing multiple build workflows. |
+| `-f`, `--flash` | Flash firmware after building. A single selected target is flashed directly; when all targets are built, select which firmware to flash. Ignored when all workflows in a multi-workflow directory are selected. |
+
+When a project directory contains multiple `build*.yml` workflows, the script
+prompts for one workflow; enter `a` to process all or `q` to quit. For a
+workflow with multiple firmware targets, it similarly prompts for one target.
+Entering `a` builds all targets, while `-a` skips both selection prompts.
 
 For example, provision/update the environment and build a project:
 
@@ -96,11 +102,11 @@ The script reads these optional values from the selected workflow's
 The build matrix's `include` list defines the targets. Each entry needs `board`
 and can also specify `shield`, `snippet`, `artifact-name`, and `cmake-args`
 (either a string or a list of strings). The script runs one `west build` for
-each entry with a board. The build directory is `build/<artifact-name>` when
-specified, otherwise it is based on the shield or board. It passes the selected
-configuration as `ZMK_CONFIG`, adds the directory containing that configuration
-as the board, snippet, and devicetree root, and only passes `-DSHIELD` when a
-shield is specified.
+each selected entry with a board. The build directory is
+`build/<artifact-name>` when specified, otherwise it is based on the shield or
+board. It passes the selected configuration as `ZMK_CONFIG`, adds the directory
+containing that configuration as the board, snippet, and devicetree root, and
+only passes `-DSHIELD` when a shield is specified.
 
 The selected configuration directory's `west.yml` (usually `config/west.yml`)
 selects the ZMK revision and declares module dependencies. The script resolves

@@ -12,6 +12,55 @@ DO_UPDATE=false
 DO_PRISTINE=false
 DO_QUIET=false
 DO_FLASH=false
+DO_ALL=false
+SELECT_ALL_TARGETS=false
+MENU_SELECTION=""
+
+select_menu_item() {
+    local title="$1"
+    shift
+    local -a menu_items=("$@")
+    local selection
+    local selected_index
+    local index
+
+    echo "${title}"
+    for ((index = 0; index < ${#menu_items[@]}; index++)); do
+        printf '  %d) %s\n' "$((index + 1))" "${menu_items[index]}"
+    done
+
+    while true; do
+        printf 'Enter a number, a for all, or q to quit: '
+        if ! IFS= read -r selection; then
+            echo
+            echo "Selection cancelled."
+            MENU_SELECTION=quit
+            return
+        fi
+
+        case "${selection}" in
+            a|A)
+                MENU_SELECTION=all
+                return
+                ;;
+            q|Q)
+                echo "Selection cancelled."
+                MENU_SELECTION=quit
+                return
+                ;;
+        esac
+
+        if [[ "${selection}" =~ ^[0-9]+$ ]]; then
+            selected_index=$((10#${selection} - 1))
+            if [ "${selected_index}" -ge 0 ] && [ "${selected_index}" -lt "${#menu_items[@]}" ]; then
+                MENU_SELECTION="${selected_index}"
+                return
+            fi
+        fi
+
+        echo "Invalid selection. Choose a listed number, a, or q."
+    done
+}
 
 show_help() {
     cat <<EOF
@@ -21,13 +70,16 @@ Options:
   -h, --help       Show this help message and exit.
   -u, --update     Create or update the Zephyr virtual environment and workspace
                    dependencies before building.
+  -a, --all        Build all workflows and firmware targets without selection
+                   prompts.
   -p, --pristine   Run west build with -p always for a pristine build.
   -q, --quiet      Pass -q to west and silence SDK download progress.
-  -f, --flash      Flash the firmware after building. For a project directory,
-                   this is disabled when multiple build*.yml workflows exist.
+  -f, --flash      Flash firmware after building. Ignored when all workflows in
+                   a multi-workflow project directory are selected.
 
-The path should be relative to the zmk folder. A project directory processes
-all .github/workflows/build*.yml files it contains.
+For multiple workflows or firmware targets, choose a number to select one,
+'a' to build all, or 'q' to quit. Use -a to build all without prompting.
+The path should be relative to the zmk folder.
 
 Examples:
   $0 ../config/zmk-config-A/.github/workflows/build.yml
@@ -44,6 +96,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -u|--update)
             DO_UPDATE=true
+            shift
+            ;;
+        -a|--all)
+            DO_ALL=true
             shift
             ;;
         -p|--pristine)
@@ -111,8 +167,35 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
         exit 1
     fi
 
-    if [ "${DO_FLASH}" = true ] && [ "${#PROJECT_WORKFLOWS[@]}" -gt 1 ]; then
-        echo "[WARNING] -f is ignored because multiple build*.yml workflows were found in ${PROJECT_DIR}/.github/workflows" >&2
+    SELECTED_WORKFLOWS=()
+    SELECT_ALL_WORKFLOWS="${DO_ALL}"
+    if [ "${#PROJECT_WORKFLOWS[@]}" -gt 1 ] && [ "${DO_ALL}" != true ]; then
+        WORKFLOW_LABELS=()
+        for workflow_path in "${PROJECT_WORKFLOWS[@]}"; do
+            WORKFLOW_LABELS+=("$(basename "${workflow_path}")")
+        done
+
+        select_menu_item "Select build workflow:" "${WORKFLOW_LABELS[@]}"
+        case "${MENU_SELECTION}" in
+            quit)
+                exit 0
+                ;;
+            all)
+                SELECT_ALL_WORKFLOWS=true
+                SELECTED_WORKFLOWS=("${PROJECT_WORKFLOWS[@]}")
+                ;;
+            *)
+                SELECTED_WORKFLOWS=("${PROJECT_WORKFLOWS[MENU_SELECTION]}")
+                ;;
+        esac
+    else
+        SELECTED_WORKFLOWS=("${PROJECT_WORKFLOWS[@]}")
+    fi
+
+    if [ "${#PROJECT_WORKFLOWS[@]}" -gt 1 ] &&
+        [ "${SELECT_ALL_WORKFLOWS}" = true ] &&
+        [ "${DO_FLASH}" = true ]; then
+        echo "[WARNING] -f is ignored when all workflows in a project directory are selected." >&2
         DO_FLASH=false
     fi
 
@@ -126,11 +209,14 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
     if [ "${DO_QUIET}" = true ]; then
         FORWARDED_ARGS+=(-q)
     fi
+    if [ "${SELECT_ALL_WORKFLOWS}" = true ]; then
+        FORWARDED_ARGS+=(--all)
+    fi
     if [ "${DO_FLASH}" = true ]; then
         FORWARDED_ARGS+=(-f)
     fi
 
-    for workflow_path in "${PROJECT_WORKFLOWS[@]}"; do
+    for workflow_path in "${SELECTED_WORKFLOWS[@]}"; do
         workflow_name="$(basename "${workflow_path}")"
         workflow_input="${WORKFLOW_YML_IN%/}/.github/workflows/${workflow_name}"
         printf '\n================================================================================\n'
@@ -1061,7 +1147,7 @@ flash_firmware() {
         return 1
     fi
 
-    if [ "${firmware_count}" -gt 1 ]; then
+    if [ "${firmware_count}" -gt 1 ] || [ "${SELECT_ALL_TARGETS}" = true ]; then
         echo "Select firmware to flash:"
         for ((index = 0; index < firmware_count; index++)); do
             printf '  %d) %s (%s)\n' \
@@ -1136,8 +1222,60 @@ BUILD_TARGET_COUNT=$(yq -r '.include | length' "${BUILD_YAML_PATH}")
 BUILD_TARGET_FOUND=false
 FIRMWARE_BUILD_DIRS=()
 FIRMWARE_LABELS=()
+TARGET_MENU_INDEXES=()
+TARGET_MENU_LABELS=()
+TARGET_IS_SELECTED=()
 
 for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
+    TARGET_EXPR=".include[${target_index}]"
+    TARGET_BOARD=$(yq -r "${TARGET_EXPR}.board // \"\"" "${BUILD_YAML_PATH}")
+    [ -z "${TARGET_BOARD}" ] && continue
+
+    TARGET_SHIELD=$(yq -r "${TARGET_EXPR}.shield // \"\"" "${BUILD_YAML_PATH}")
+    TARGET_ARTIFACT_NAME=$(yq -r "${TARGET_EXPR}[\"artifact-name\"] // \"\"" "${BUILD_YAML_PATH}")
+    TARGET_MENU_INDEXES+=("${target_index}")
+    TARGET_MENU_LABEL="${TARGET_ARTIFACT_NAME:-${TARGET_SHIELD:-${TARGET_BOARD}}} (board=${TARGET_BOARD}"
+    if [ -n "${TARGET_SHIELD}" ]; then
+        TARGET_MENU_LABEL+=", shield=${TARGET_SHIELD}"
+    fi
+    TARGET_MENU_LABEL+=")"
+    TARGET_MENU_LABELS+=("${TARGET_MENU_LABEL}")
+done
+
+if [ "${DO_ALL}" = true ]; then
+    SELECT_ALL_TARGETS=true
+    for target_index in "${TARGET_MENU_INDEXES[@]}"; do
+        TARGET_IS_SELECTED[target_index]=true
+    done
+elif [ "${#TARGET_MENU_INDEXES[@]}" -le 1 ]; then
+    for target_index in "${TARGET_MENU_INDEXES[@]}"; do
+        TARGET_IS_SELECTED[target_index]=true
+    done
+else
+    select_menu_item "Select firmware target to build:" "${TARGET_MENU_LABELS[@]}"
+    case "${MENU_SELECTION}" in
+        quit)
+            exit 0
+            ;;
+        all)
+            DO_ALL=true
+            SELECT_ALL_TARGETS=true
+            for target_index in "${TARGET_MENU_INDEXES[@]}"; do
+                TARGET_IS_SELECTED[target_index]=true
+            done
+            ;;
+        *)
+            target_index="${TARGET_MENU_INDEXES[MENU_SELECTION]}"
+            TARGET_IS_SELECTED[target_index]=true
+            ;;
+    esac
+fi
+
+for ((target_index = 0; target_index < BUILD_TARGET_COUNT; target_index++)); do
+    if [ "${TARGET_IS_SELECTED[$target_index]:-false}" != true ]; then
+        continue
+    fi
+
     TARGET_EXPR=".include[${target_index}]"
     TARGET_BOARD=$(yq -r "${TARGET_EXPR}.board // \"\"" "${BUILD_YAML_PATH}")
     [ -z "${TARGET_BOARD}" ] && continue
