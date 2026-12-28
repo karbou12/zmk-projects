@@ -31,8 +31,9 @@ zmk-projects/
   West manifest (usually `config/west.yml`).
 - `modules/` contains ZMK/Zephyr module repositories referenced by the
   configuration's West manifest, including modules in imported manifests.
-  `build.sh --update` clones missing modules and checks out the manifest
-  revisions in existing repositories.
+  `build.sh --update` clones missing modules. For existing repositories, it
+  adds the manifest remote if needed, fetches the specified revision, and
+  checks it out.
 - `zmk/` must contain the ZMK source checkout before running the build script.
   The script does not clone this initial source checkout.
 
@@ -150,12 +151,12 @@ activated for the build even when `--update` is not specified.
    file is absent). If that SDK is not already installed under `zephyr-sdk/`,
    it downloads, verifies, and installs it.
 
-For the ZMK checkout, `--update` checks the configured remote first. If the
-remote cannot be queried or fetched, it looks for the requested revision in the
-existing local checkout and then in the matching repository's West cache. It
-reports an error if the revision is unavailable in both places. A reachable
-remote that does not contain the requested revision does not trigger this
-fallback. This remote-first fallback applies to ZMK. Once it is activated,
+For the ZMK checkout and existing module repositories, `--update` checks the
+configured remote first. If the remote cannot be queried or fetched, it looks
+for the requested revision in the existing local checkout and then in the
+matching repository's West cache. It reports an error if the revision is
+unavailable in both places. A reachable remote that does not contain the
+requested revision does not trigger this fallback. Once activated,
 `west update` uses matching local West caches instead of synchronizing them
 from their remotes. The requested revisions must already exist in those caches,
 and any module that is not already present under `modules/` still requires

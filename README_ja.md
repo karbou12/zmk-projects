@@ -32,7 +32,8 @@ zmk-projects/
 - `modules/` には設定側のWest manifestが参照するZMK/Zephyrモジュールの
   リポジトリを配置します。importされたmanifestで参照されるモジュールも
   対象です。`build.sh --update` は不足しているモジュールをcloneし、
-  既存リポジトリをmanifestで指定されたrevisionに切り替えます。
+  既存リポジトリではmanifestのremoteを必要に応じて追加し、指定revisionを
+  fetchしてcheckoutします。
 - `zmk/` にはビルドスクリプトを実行する前にZMKソースコードを配置して
   ください。初回のZMKソースコードのcloneはスクリプトでは行いません。
 
@@ -154,15 +155,15 @@ ZMK checkoutの `app/west.yml` を参照します。このrevisionをもとに
    インストールされていない場合、ダウンロードしてchecksumを検証し、
    インストールします。
 
-ZMKのcheckoutについては、`--update` は最初に設定されたremoteを確認します。
-remoteへの問い合わせまたはfetchに失敗した場合は、要求されたrevisionを
-既存のローカルcheckout、次に同じrepositoryのWest cacheから探します。
-どちらにもrevisionがなければエラーになります。remoteに接続できるものの
-要求されたrevisionが存在しない場合は、このfallbackを行いません。この動作の
-対象はZMKのcheckoutです。fallbackが有効になった後の `west update` は、
-remote同期の代わりにURLが一致するローカルWest cacheを使用します。
-要求されたrevisionがcacheに存在する必要があります。また、`modules/` にまだ
-存在しないモジュールのcloneには、引き続きネットワーク接続が必要です。
+ZMK checkoutおよび既存module repositoryでは、`--update` は最初に設定された
+remoteを確認します。remoteへの問い合わせまたはfetchに失敗した場合は、
+要求されたrevisionを既存のローカルcheckout、次に同じrepositoryのWest cache
+から探します。どちらにもrevisionがなければエラーになります。remoteに接続
+できるものの要求されたrevisionが存在しない場合は、このfallbackを行いません。
+fallbackが有効になった後の `west update` は、remote同期の代わりにURLが一致する
+ローカルWest cacheを使用します。要求されたrevisionがcacheに存在する必要が
+あります。また、`modules/` にまだ存在しないモジュールのcloneには、引き続き
+ネットワーク接続が必要です。
 
 `--update` を指定しない場合、West workspace、該当する仮想環境と依存
 パッケージ、必要なSDKが事前に揃っている必要があります。不足がある場合は

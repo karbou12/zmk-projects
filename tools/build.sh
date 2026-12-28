@@ -353,6 +353,7 @@ read_manifest_projects() {
                 end
             ),
             ($project.revision // $manifest.defaults.revision // "main"),
+            ($project.remote // $manifest.defaults.remote // "null"),
             (if $project.import == true then "true" else "false" end)
         ] | @tsv
     ' "$1"
@@ -360,87 +361,6 @@ read_manifest_projects() {
 
 EXTRA_MODS_STR=""
 mkdir -p "${MODULES_DIR}"
-
-MODULES_RAW=$(read_manifest_projects "${WEST_YML}")
-MODULE_QUEUE=()
-while IFS= read -r module; do
-    [ -n "${module}" ] && MODULE_QUEUE+=("${module}")
-done <<< "${MODULES_RAW}"
-
-SEEN_MODULES=()
-for ((module_index = 0; module_index < ${#MODULE_QUEUE[@]}; module_index++)); do
-    IFS=$'\t' read -r mod_name mod_url mod_rev mod_import <<< "${MODULE_QUEUE[module_index]}"
-    [ -z "${mod_name}" ] && continue
-    if [ "${mod_name}" = "null" ] || [ -z "${mod_url}" ] || [[ "${mod_url}" == /* ]]; then
-        echo "[ERROR] Cannot resolve URL for project '${mod_name}' in west manifest" >&2
-        exit 1
-    fi
-
-    MODULE_SEEN=false
-    for seen_module in "${SEEN_MODULES[@]}"; do
-        if [ "${seen_module}" = "${mod_name}" ]; then
-            MODULE_SEEN=true
-            break
-        fi
-    done
-    if [ "${MODULE_SEEN}" = true ]; then
-        continue
-    fi
-    SEEN_MODULES+=("${mod_name}")
-
-    TARGET_MOD_PATH="${MODULES_DIR}/${mod_name}"
-
-    if [ "$DO_UPDATE" = true ]; then
-        if [ -d "${TARGET_MOD_PATH}" ]; then
-            echo "  Found ${mod_name}"
-            (cd "${TARGET_MOD_PATH}" && git switch "${mod_rev}")
-        else
-            echo "  Clone ${mod_name}..."
-            git clone "${mod_url}" "${TARGET_MOD_PATH}"
-            (cd "${TARGET_MOD_PATH}" && git checkout "${mod_rev}")
-        fi
-    fi
-
-    EXTRA_MODS_STR="${EXTRA_MODS_STR:+$EXTRA_MODS_STR;}${TARGET_MOD_PATH}"
-
-    if [ "${mod_import}" = "true" ]; then
-        IMPORT_WEST_YML="${TARGET_MOD_PATH}/west.yml"
-        if [ ! -f "${IMPORT_WEST_YML}" ]; then
-            echo "[ERROR] Imported manifest not found: ${IMPORT_WEST_YML}" >&2
-            exit 1
-        fi
-        IMPORTED_MODULES=$(read_manifest_projects "${IMPORT_WEST_YML}")
-        while IFS= read -r module; do
-            [ -n "${module}" ] && MODULE_QUEUE+=("${module}")
-        done <<< "${IMPORTED_MODULES}"
-    fi
-done
-
-LOCAL_MODULE_DIR="${BOARD_DIR}"
-LOCAL_MODULE_YML="${LOCAL_MODULE_DIR}/zephyr/module.yml"
-if [ -f "${LOCAL_MODULE_YML}" ]; then
-    LOCAL_MODULE_BUILD_TAG=$(yq -r '.build | tag' "${LOCAL_MODULE_YML}")
-    if [[ "${LOCAL_MODULE_BUILD_TAG}" != "!!map" && "${LOCAL_MODULE_BUILD_TAG}" != "!!null" ]]; then
-        echo "[ERROR] Invalid 'build' section in ${LOCAL_MODULE_YML}" >&2
-        exit 1
-    fi
-    LOCAL_MODULE_HAS_CMAKE=$(yq -r '(.build // {}) | has("cmake")' "${LOCAL_MODULE_YML}")
-
-    if [ "${LOCAL_MODULE_HAS_CMAKE}" = "true" ]; then
-        LOCAL_MODULE_FOUND=false
-        IFS=';' read -r -a EXTRA_MODULE_PATHS <<< "${EXTRA_MODS_STR}"
-        for module_path in "${EXTRA_MODULE_PATHS[@]}"; do
-            if [ "${module_path}" = "${LOCAL_MODULE_DIR}" ]; then
-                LOCAL_MODULE_FOUND=true
-                break
-            fi
-        done
-
-        if [ "${LOCAL_MODULE_FOUND}" = false ]; then
-            EXTRA_MODS_STR="${EXTRA_MODS_STR:+${EXTRA_MODS_STR};}${LOCAL_MODULE_DIR}"
-        fi
-    fi
-fi
 
 manifest_project_count() {
     YQ_PROJECT_NAME="$2" yq -r '
@@ -759,6 +679,87 @@ checkout_manifest_revision() {
     fi
     git -C "${repo_path}" switch --detach FETCH_HEAD
 }
+
+MODULES_RAW=$(read_manifest_projects "${WEST_YML}")
+MODULE_QUEUE=()
+while IFS= read -r module; do
+    [ -n "${module}" ] && MODULE_QUEUE+=("${module}")
+done <<< "${MODULES_RAW}"
+
+SEEN_MODULES=()
+for ((module_index = 0; module_index < ${#MODULE_QUEUE[@]}; module_index++)); do
+    IFS=$'\t' read -r mod_name mod_url mod_rev mod_remote mod_import <<< "${MODULE_QUEUE[module_index]}"
+    [ -z "${mod_name}" ] && continue
+    if [ "${mod_name}" = "null" ] || [ -z "${mod_url}" ] || [[ "${mod_url}" == /* ]]; then
+        echo "[ERROR] Cannot resolve URL for project '${mod_name}' in west manifest" >&2
+        exit 1
+    fi
+    [ "${mod_remote}" = "null" ] && mod_remote=""
+
+    MODULE_SEEN=false
+    for seen_module in "${SEEN_MODULES[@]}"; do
+        if [ "${seen_module}" = "${mod_name}" ]; then
+            MODULE_SEEN=true
+            break
+        fi
+    done
+    if [ "${MODULE_SEEN}" = true ]; then
+        continue
+    fi
+    SEEN_MODULES+=("${mod_name}")
+
+    TARGET_MOD_PATH="${MODULES_DIR}/${mod_name}"
+
+    if [ "$DO_UPDATE" = true ]; then
+        if [ -d "${TARGET_MOD_PATH}" ]; then
+            echo "  Found ${mod_name}"
+        else
+            echo "  Clone ${mod_name}..."
+            git clone "${mod_url}" "${TARGET_MOD_PATH}"
+        fi
+        checkout_manifest_revision "${TARGET_MOD_PATH}" "${mod_remote}" "${mod_url}" "${mod_rev}"
+    fi
+
+    EXTRA_MODS_STR="${EXTRA_MODS_STR:+$EXTRA_MODS_STR;}${TARGET_MOD_PATH}"
+
+    if [ "${mod_import}" = "true" ]; then
+        IMPORT_WEST_YML="${TARGET_MOD_PATH}/west.yml"
+        if [ ! -f "${IMPORT_WEST_YML}" ]; then
+            echo "[ERROR] Imported manifest not found: ${IMPORT_WEST_YML}" >&2
+            exit 1
+        fi
+        IMPORTED_MODULES=$(read_manifest_projects "${IMPORT_WEST_YML}")
+        while IFS= read -r module; do
+            [ -n "${module}" ] && MODULE_QUEUE+=("${module}")
+        done <<< "${IMPORTED_MODULES}"
+    fi
+done
+
+LOCAL_MODULE_DIR="${BOARD_DIR}"
+LOCAL_MODULE_YML="${LOCAL_MODULE_DIR}/zephyr/module.yml"
+if [ -f "${LOCAL_MODULE_YML}" ]; then
+    LOCAL_MODULE_BUILD_TAG=$(yq -r '.build | tag' "${LOCAL_MODULE_YML}")
+    if [[ "${LOCAL_MODULE_BUILD_TAG}" != "!!map" && "${LOCAL_MODULE_BUILD_TAG}" != "!!null" ]]; then
+        echo "[ERROR] Invalid 'build' section in ${LOCAL_MODULE_YML}" >&2
+        exit 1
+    fi
+    LOCAL_MODULE_HAS_CMAKE=$(yq -r '(.build // {}) | has("cmake")' "${LOCAL_MODULE_YML}")
+
+    if [ "${LOCAL_MODULE_HAS_CMAKE}" = "true" ]; then
+        LOCAL_MODULE_FOUND=false
+        IFS=';' read -r -a EXTRA_MODULE_PATHS <<< "${EXTRA_MODS_STR}"
+        for module_path in "${EXTRA_MODULE_PATHS[@]}"; do
+            if [ "${module_path}" = "${LOCAL_MODULE_DIR}" ]; then
+                LOCAL_MODULE_FOUND=true
+                break
+            fi
+        done
+
+        if [ "${LOCAL_MODULE_FOUND}" = false ]; then
+            EXTRA_MODS_STR="${EXTRA_MODS_STR:+${EXTRA_MODS_STR};}${LOCAL_MODULE_DIR}"
+        fi
+    fi
+fi
 
 manifest_project_path() {
     local project_path="$1"
