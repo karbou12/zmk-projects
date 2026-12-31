@@ -294,18 +294,45 @@ if [ -z "${BUILD_MATRIX_PATH}" ]; then
     exit 1
 fi
 
+relative_path() {
+    local source_path target_path relative_path=""
+    local common_parts=0
+    local index
+    local -a source_parts target_parts
+
+    source_path="$(cd "$1" && pwd)"
+    target_path="$(cd "$2" && pwd)"
+    IFS='/' read -r -a source_parts <<< "${source_path#/}"
+    IFS='/' read -r -a target_parts <<< "${target_path#/}"
+
+    while [ "${common_parts}" -lt "${#source_parts[@]}" ] &&
+        [ "${common_parts}" -lt "${#target_parts[@]}" ] &&
+        [ "${source_parts[common_parts]}" = "${target_parts[common_parts]}" ]; do
+        common_parts=$((common_parts + 1))
+    done
+
+    for ((index = common_parts; index < ${#source_parts[@]}; index++)); do
+        relative_path+="../"
+    done
+    for ((index = common_parts; index < ${#target_parts[@]}; index++)); do
+        relative_path+="${target_parts[index]}/"
+    done
+
+    relative_path="${relative_path%/}"
+    printf '%s\n' "${relative_path:-.}"
+}
+
 if [[ "${CONFIG_PATH}" = /* ]]; then
     CONFIG_DIR="${CONFIG_PATH}"
-    CONFIG_NAME="${CONFIG_PATH}"
 else
     CONFIG_DIR="${CONFIG_REPO_DIR}/${CONFIG_PATH}"
-    CONFIG_NAME="$(dirname "${WORKFLOW_YML_IN}")/../../${CONFIG_PATH}"
 fi
 if [ ! -d "${CONFIG_DIR}" ]; then
     echo "[ERROR] Not found config directory: ${CONFIG_DIR}" >&2
     exit 1
 fi
 CONFIG_DIR="$(cd "${CONFIG_DIR}" && pwd)"
+CONFIG_NAME="$(relative_path "${ZMK_DIR}" "${CONFIG_DIR}")"
 BOARD_DIR="$(cd "${CONFIG_DIR}/.." && pwd)"
 
 if [[ "${BUILD_MATRIX_PATH}" = /* ]]; then
