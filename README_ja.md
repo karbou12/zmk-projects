@@ -80,6 +80,7 @@ workflowを1つ指定してビルド:
 | `-p`, `--pristine` | pristine buildとして `west build -p always` を実行します。 |
 | `-q`, `--quiet` | Westに `-q` を渡し、SDKダウンロードの進捗表示を抑制します。 |
 | `-f`, `--flash` | ビルド後にファームウェアを書き込みます。targetを1つ選んだ場合はそのfirmwareを直接flashし、全targetをビルドした場合はflashするfirmwareを選択します。複数workflowを含むdirectoryで全workflowを選択した場合は無視します。 |
+| `-k`, `--keep-descendants` | `-u` と併用すると `west update` に `-k` を渡し、要求revisionを祖先に持つ現在のZMK/module branchを維持します。`-u` なしでは無視します。 |
 
 プロジェクトディレクトリに複数の `build*.yml` workflowがある場合は、
 ビルドするworkflowを選択します。`a` ですべて、`q` で終了します。
@@ -128,6 +129,12 @@ branch名と一致すればそのbranchに切り替え、tagなどの場合は�
 をcheckoutします。ビルドマトリクスが選択するのはboardなどのtargetであり、
 ソースのversionではありません。
 
+`--update` と `--keep-descendants` を併用すると、West管理projectでは
+`west update -k` を実行し、新しいmanifest revisionが現在checkout中のbranchの
+祖先である場合にそのbranchを維持します。`build.sh` が直接更新するZMKやmoduleも
+同じ条件でbranchを維持し、条件を満たさない場合は従来のcheckout処理を行います。
+`--update` なしでは `--keep-descendants` は無視されます。
+
 Zephyrのrevisionは、選択した設定ディレクトリの `west.yml` にZephyrが
 記載されていればそこから読み取ります。記載されていなければ、選択された
 ZMK checkoutの `app/west.yml` を参照します。このrevisionをもとに
@@ -141,6 +148,8 @@ ZMK checkoutの `app/west.yml` を参照します。このrevisionをもとに
 
 1. 設定の `west.yml` に指定されたrevisionにZMK checkoutを切り替え、
    `modules/` のモジュール依存関係をcloneまたは切り替えます。
+   `--keep-descendants` 指定時は、要求revisionが現在branch先端の祖先であれば
+   checkout中のbranchを維持します。
 2. `.cache/venvs/zephyr-<revision>` がなければ作成してactivateします。
    仮想環境の作成時には `west` をインストールし、未初期化の場合はWest
    workspaceを初期化します。

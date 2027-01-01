@@ -25,6 +25,10 @@ else (いいえ)
 endif
 
 :オプションと入力パスを解析;
+note right
+  --keep-descendantsは
+  --updateなしでは無視
+end note
 if (ヘルプ指定?) then (はい)
   :使い方を表示;
   stop
@@ -80,7 +84,8 @@ while (未処理のmoduleが残っている?) is (はい)
     else (いいえ)
       :manifestのURLからclone;
     endif
-    :manifest URLと一致するremoteを再利用\nなければmanifest名で追加し、revisionをfetch;
+    :manifest URLと一致するremoteを再利用\nなければmanifest名で追加;
+    :要求revisionをremoteからfetch;
     if (remoteに接続できない?) then (はい)
       :ローカルrevision、次に該当する\nWest auto-cacheを確認;
       if (revisionが見つかった?) then (はい)
@@ -89,6 +94,11 @@ while (未処理のmoduleが残っている?) is (はい)
         stop
       endif
     else (いいえ)
+    endif
+    if (-k指定かつ現在branchが\n要求revisionの子孫?) then (はい)
+      :現在のmodule branchを維持;
+    else (いいえ)
+      :従来のcheckout処理を続行;
     endif
   else (いいえ)
   endif
@@ -103,7 +113,8 @@ endwhile (いいえ)
 :manifestからZMKとZephyrのrevisionを読む;
 
 if (--update指定?) then (はい)
-  :ZMK manifest URLに一致するremoteを再利用\nなければmanifest名で追加してcheckout;
+  :ZMK manifest URLに一致するremoteを再利用\nなければmanifest名で追加;
+  :要求revisionをremoteからfetch;
   if (remoteに接続できない?) then (はい)
     :ローカルrevision、次に該当する\nWest auto-cacheを確認;
     if (revisionが見つかった?) then (はい)
@@ -112,6 +123,11 @@ if (--update指定?) then (はい)
       stop
     endif
   else (いいえ)
+  endif
+  if (-k指定かつ現在branchが\n要求revisionの子孫?) then (はい)
+    :現在のZMK branchを維持;
+  else (いいえ)
+    :従来のcheckout処理を続行;
   endif
   :Zephyrを直接宣言するconfig manifest、\nなければZMK app manifestを使用;
 else (いいえ)
@@ -150,13 +166,13 @@ if (--update指定?) then (はい)
     :zmk/appから初期化;
   endif
   :local West cacheとnarrow modeを設定;
-  :manifest pathをappに設定してwest update;
+  :manifest pathをappに設定してwest update\n(-k指定時は-kを付加);
   note right
     offline fallbackが有効なら、
     一致するcache URLをlocalへredirect
   end note
   if (config manifestがZephyrを宣言?) then (はい)
-    :manifest pathをconfigに変更して\nZephyrをupdate;
+    :manifest pathをconfigに変更して\nZephyrをupdate (-k指定時は-kを付加);
   endif
   :manifest pathをappに戻す;
 else (いいえ)

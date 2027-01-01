@@ -13,6 +13,7 @@ DO_PRISTINE=false
 DO_QUIET=false
 DO_FLASH=false
 DO_ALL=false
+DO_KEEP_DESCENDANTS=false
 SELECT_ALL_TARGETS=false
 MENU_SELECTION=""
 
@@ -76,6 +77,9 @@ Options:
   -q, --quiet      Pass -q to west and silence SDK download progress.
   -f, --flash      Flash firmware after building. Ignored when all workflows in
                    a multi-workflow project directory are selected.
+  -k, --keep-descendants
+                   Keep checked-out branches that descend from the requested
+                   manifest revision while updating. Ignored without -u.
 
 For multiple workflows or firmware targets, choose a number to select one,
 'a' to build all, or 'q' to quit. Use -a to build all without prompting.
@@ -112,6 +116,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         -f|--flash)
             DO_FLASH=true
+            shift
+            ;;
+        -k|--keep-descendants)
+            DO_KEEP_DESCENDANTS=true
             shift
             ;;
         --)
@@ -218,6 +226,9 @@ if [ -d "${WORKFLOW_YML_IN}" ]; then
     fi
     if [ "${DO_FLASH}" = true ]; then
         FORWARDED_ARGS+=(-f)
+    fi
+    if [ "${DO_KEEP_DESCENDANTS}" = true ]; then
+        FORWARDED_ARGS+=(-k)
     fi
 
     for workflow_path in "${SELECTED_WORKFLOWS[@]}"; do
@@ -536,6 +547,44 @@ run_west_update() {
     )
 }
 
+should_keep_current_branch() {
+    local repo_path="$1"
+    local target_sha="$2"
+    local current_branch
+    local command_status
+
+    KEEP_CURRENT_BRANCH=false
+    if [ "${DO_UPDATE}" != true ] || [ "${DO_KEEP_DESCENDANTS}" != true ]; then
+        return 0
+    fi
+
+    if current_branch=$(git -C "${repo_path}" symbolic-ref --quiet --short HEAD); then
+        :
+    else
+        command_status=$?
+        if [ "${command_status}" -eq 1 ]; then
+            return 0
+        fi
+        echo "[ERROR] Cannot determine the current branch in ${repo_path}" >&2
+        return "${command_status}"
+    fi
+
+    if git -C "${repo_path}" merge-base --is-ancestor "${target_sha}" HEAD; then
+        KEEP_CURRENT_BRANCH=true
+        echo "Keep ${repo_path} on descendant branch ${current_branch}"
+        return 0
+    else
+        command_status=$?
+    fi
+
+    if [ "${command_status}" -eq 1 ]; then
+        return 0
+    fi
+
+    echo "[ERROR] Cannot check whether ${target_sha} is an ancestor of ${current_branch} in ${repo_path}" >&2
+    return "${command_status}"
+}
+
 checkout_local_cached_revision() {
     local repo_path="$1"
     local remote_name="$2"
@@ -545,27 +594,47 @@ checkout_local_cached_revision() {
     local cache_repo
     local cache_remote="${remote_name:-west-cache}"
     local cached_commit
+    local target_sha
 
     WEST_OFFLINE_MODE=true
     echo "[WARNING] Remote unavailable for ${project_name}; checking local checkout and West cache for '${revision}'." >&2
 
     if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
+        target_sha=$(git -C "${repo_path}" rev-parse --verify "refs/heads/${revision}^{commit}")
+        should_keep_current_branch "${repo_path}" "${target_sha}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         git -C "${repo_path}" switch "${revision}"
         return 0
     fi
 
     if [ -n "${remote_name}" ] &&
         git -C "${repo_path}" show-ref --verify --quiet "refs/remotes/${remote_name}/${revision}"; then
+        target_sha=$(git -C "${repo_path}" rev-parse --verify "refs/remotes/${remote_name}/${revision}^{commit}")
+        should_keep_current_branch "${repo_path}" "${target_sha}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         git -C "${repo_path}" switch --create "${revision}" --track "${remote_name}/${revision}"
         return 0
     fi
 
     if git -C "${repo_path}" show-ref --verify --quiet "refs/tags/${revision}"; then
+        target_sha=$(git -C "${repo_path}" rev-parse --verify "refs/tags/${revision}^{commit}")
+        should_keep_current_branch "${repo_path}" "${target_sha}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         git -C "${repo_path}" switch --detach "${revision}"
         return 0
     fi
 
-    if git -C "${repo_path}" rev-parse --verify --quiet "${revision}^{commit}" >/dev/null; then
+    if target_sha=$(git -C "${repo_path}" rev-parse --verify --quiet "${revision}^{commit}"); then
+        should_keep_current_branch "${repo_path}" "${target_sha}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         git -C "${repo_path}" switch --detach "${revision}"
         return 0
     fi
@@ -578,6 +647,11 @@ checkout_local_cached_revision() {
     if git --git-dir="${cache_repo}" show-ref --verify --quiet "refs/heads/${revision}"; then
         git -C "${repo_path}" fetch "${cache_repo}" \
             "+refs/heads/${revision}:refs/remotes/${cache_remote}/${revision}"
+        target_sha=$(git -C "${repo_path}" rev-parse --verify "refs/remotes/${cache_remote}/${revision}^{commit}")
+        should_keep_current_branch "${repo_path}" "${target_sha}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         if [ -n "${remote_name}" ]; then
             git -C "${repo_path}" switch --create "${revision}" --track "${cache_remote}/${revision}"
         else
@@ -589,12 +663,21 @@ checkout_local_cached_revision() {
     if git --git-dir="${cache_repo}" show-ref --verify --quiet "refs/tags/${revision}"; then
         git -C "${repo_path}" fetch "${cache_repo}" \
             "+refs/tags/${revision}:refs/tags/${revision}"
+        target_sha=$(git -C "${repo_path}" rev-parse --verify "refs/tags/${revision}^{commit}")
+        should_keep_current_branch "${repo_path}" "${target_sha}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         git -C "${repo_path}" switch --detach "${revision}"
         return 0
     fi
 
     if cached_commit=$(git --git-dir="${cache_repo}" rev-parse --verify --quiet "${revision}^{commit}"); then
         git -C "${repo_path}" fetch "${cache_repo}" "${cached_commit}"
+        should_keep_current_branch "${repo_path}" "${cached_commit}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         git -C "${repo_path}" switch --detach FETCH_HEAD
         return 0
     fi
@@ -646,6 +729,7 @@ checkout_manifest_revision() {
     local remote_target
     local branch_ref
     local tag_ref
+    local target_sha
 
     if [ -n "${remote_name}" ]; then
         ensure_git_remote "${repo_path}" "${remote_name}" "${remote_url}"
@@ -668,10 +752,20 @@ checkout_manifest_revision() {
                 fi
                 return 1
             fi
+            target_sha=$(git -C "${repo_path}" rev-parse --verify \
+                "refs/remotes/${remote_name}/${revision}^{commit}")
             if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
+                should_keep_current_branch "${repo_path}" "${target_sha}"
+                if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+                    return 0
+                fi
                 git -C "${repo_path}" switch "${revision}"
                 git -C "${repo_path}" merge --ff-only "refs/remotes/${remote_name}/${revision}"
             else
+                should_keep_current_branch "${repo_path}" "${target_sha}"
+                if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+                    return 0
+                fi
                 git -C "${repo_path}" switch --create "${revision}" --track \
                     "${remote_name}/${revision}"
             fi
@@ -683,10 +777,19 @@ checkout_manifest_revision() {
                 fi
                 return 1
             fi
+            target_sha=$(git -C "${repo_path}" rev-parse --verify "FETCH_HEAD^{commit}")
             if git -C "${repo_path}" show-ref --verify --quiet "refs/heads/${revision}"; then
+                should_keep_current_branch "${repo_path}" "${target_sha}"
+                if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+                    return 0
+                fi
                 git -C "${repo_path}" switch "${revision}"
                 git -C "${repo_path}" merge --ff-only FETCH_HEAD
             else
+                should_keep_current_branch "${repo_path}" "${target_sha}"
+                if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+                    return 0
+                fi
                 git -C "${repo_path}" switch --create "${revision}" FETCH_HEAD
             fi
         fi
@@ -706,6 +809,11 @@ checkout_manifest_revision() {
             fi
             return 1
         fi
+        target_sha=$(git -C "${repo_path}" rev-parse --verify "FETCH_HEAD^{commit}")
+        should_keep_current_branch "${repo_path}" "${target_sha}"
+        if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+            return 0
+        fi
         git -C "${repo_path}" switch --detach FETCH_HEAD
         return
     fi
@@ -716,6 +824,11 @@ checkout_manifest_revision() {
             return
         fi
         return 1
+    fi
+    target_sha=$(git -C "${repo_path}" rev-parse --verify "FETCH_HEAD^{commit}")
+    should_keep_current_branch "${repo_path}" "${target_sha}"
+    if [ "${KEEP_CURRENT_BRANCH}" = true ]; then
+        return 0
     fi
     git -C "${repo_path}" switch --detach FETCH_HEAD
 }
@@ -928,15 +1041,19 @@ if [ "$DO_UPDATE" = true ]; then
     mkdir -p "${WEST_CACHE_DIR}"
     west config --local update.auto-cache "${WEST_CACHE_DIR}"
     west config --local update.narrow true
+    WEST_UPDATE_ARGS=()
+    if [ "${DO_KEEP_DESCENDANTS}" = true ]; then
+        WEST_UPDATE_ARGS+=(-k)
+    fi
     echo '--------------------------------------------------------------------------------'
     west config manifest.path app
-    run_west_update --fetch-opt=--depth=1
+    run_west_update "${WEST_UPDATE_ARGS[@]}" --fetch-opt=--depth=1
 
     if [ "${HAS_ZEPHYR}" -gt 0 ]; then
         echo '--------------------------------------------------------------------------------'
         echo "Update manifest path and Zephyr..."
         west config manifest.path "${CONFIG_NAME}"
-        run_west_update zephyr --fetch-opt=--depth=1
+        run_west_update "${WEST_UPDATE_ARGS[@]}" zephyr --fetch-opt=--depth=1
     fi
     west config manifest.path app
     if [ -d "${ZEPHYR_DIR}" ]; then

@@ -78,6 +78,7 @@ Use `--help` (or `-h`) to display usage and all available options:
 | `-p`, `--pristine` | Run `west build -p always` for a pristine build. |
 | `-q`, `--quiet` | Pass `-q` to West and silence SDK download progress. |
 | `-f`, `--flash` | Flash firmware after building. A single selected target is flashed directly; when all targets are built, select which firmware to flash. Ignored when all workflows in a multi-workflow directory are selected. |
+| `-k`, `--keep-descendants` | With `-u`, pass `-k` to `west update` and keep the current ZMK/module branch when the requested revision is its ancestor. Ignored without `-u`. |
 
 When a project directory contains multiple `build*.yml` workflows, the script
 prompts for one workflow; enter `a` to process all or `q` to quit. For a
@@ -126,6 +127,13 @@ branch is checked out as a branch; tags and other revisions are checked out at
 their fetched commit. The build matrix selects board targets, not source
 versions.
 
+When `--update` and `--keep-descendants` are both specified, `west update -k`
+keeps the currently checked-out branch for West-managed projects only if the
+new manifest revision is an ancestor of that branch. For ZMK and modules updated
+directly by `build.sh`, the same check keeps the current branch when it passes;
+otherwise their existing checkout behavior is used. `--keep-descendants` has
+no effect without `--update`.
+
 The Zephyr revision is read from the selected configuration directory's
 `west.yml` when that manifest declares Zephyr. Otherwise, the script reads it
 from the selected ZMK checkout's `app/west.yml`. This revision determines the
@@ -139,6 +147,8 @@ activated for the build even when `--update` is not specified.
 
 1. Switches the ZMK checkout to the revision declared in the configuration's
    `west.yml`, and clones/switches its module dependencies in `modules/`.
+   With `--keep-descendants`, a currently checked-out branch is kept when the
+   requested revision is an ancestor of its tip.
 2. Creates and activates `.cache/venvs/zephyr-<revision>` if it does not exist.
    It installs `west` when creating the environment, and initializes the local
    West workspace if it has not already been initialized.
