@@ -607,6 +607,7 @@ ensure_git_remote() {
     local repo_path="$1"
     local remote_name="$2"
     local remote_url="$3"
+    local candidate_remote
     local existing_url
 
     [ -z "${remote_name}" ] && return 0
@@ -615,6 +616,7 @@ ensure_git_remote() {
         return 1
     fi
 
+    ENSURED_REMOTE_NAME="${remote_name}"
     if git -C "${repo_path}" remote get-url "${remote_name}" >/dev/null 2>&1; then
         existing_url=$(git -C "${repo_path}" remote get-url "${remote_name}")
         if [ "$(normalize_git_url "${existing_url}")" != "$(normalize_git_url "${remote_url}")" ]; then
@@ -622,6 +624,15 @@ ensure_git_remote() {
             return 1
         fi
     else
+        while IFS= read -r candidate_remote; do
+            existing_url=$(git -C "${repo_path}" remote get-url "${candidate_remote}")
+            if [ "$(normalize_git_url "${existing_url}")" = "$(normalize_git_url "${remote_url}")" ]; then
+                ENSURED_REMOTE_NAME="${candidate_remote}"
+                echo "Use existing Git remote ${candidate_remote} for ${repo_path}"
+                return 0
+            fi
+        done < <(git -C "${repo_path}" remote)
+
         echo "Add Git remote ${remote_name} to ${repo_path}"
         git -C "${repo_path}" remote add "${remote_name}" "${remote_url}"
     fi
@@ -632,13 +643,15 @@ checkout_manifest_revision() {
     local remote_name="$2"
     local remote_url="$3"
     local revision="$4"
-    local remote_target="${remote_name:-${remote_url}}"
+    local remote_target
     local branch_ref
     local tag_ref
 
     if [ -n "${remote_name}" ]; then
         ensure_git_remote "${repo_path}" "${remote_name}" "${remote_url}"
+        remote_name="${ENSURED_REMOTE_NAME}"
     fi
+    remote_target="${remote_name:-${remote_url}}"
 
     if ! branch_ref=$(git -C "${repo_path}" ls-remote --heads "${remote_target}" "refs/heads/${revision}" 2>/dev/null); then
         checkout_local_cached_revision "${repo_path}" "${remote_name}" "${remote_url}" "${revision}"

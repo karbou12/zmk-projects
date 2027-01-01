@@ -1,0 +1,257 @@
+@startuml
+title tools/build.sh の処理フロー
+
+skinparam backgroundColor #FFFFFF
+skinparam shadowing false
+skinparam activity {
+  BackgroundColor #EAF2F8
+  BorderColor #2874A6
+  DiamondBackgroundColor #FCF3CF
+  DiamondBorderColor #B7950B
+  FontName sans-serif
+  FontSize 13
+}
+skinparam ArrowColor #566573
+skinparam defaultTextAlignment center
+
+start
+
+:Bash 4.3以上か確認;
+if (対応バージョン?) then (はい)
+  :処理を続行;
+else (いいえ)
+  :エラーを表示;
+  stop
+endif
+
+:オプションと入力パスを解析;
+if (ヘルプ指定?) then (はい)
+  :使い方を表示;
+  stop
+endif
+if (入力パスが指定されている?) then (はい)
+else (いいえ)
+  :使い方または引数エラーを表示;
+  stop
+endif
+
+:"zmk-projects"基準でパスを解決し\nzmk/へ移動;
+if (入力はプロジェクトdirectory?) then (はい)
+  :.github/workflows/build*.ymlを検索;
+  if (workflowが見つかった?) then (はい)
+  else (いいえ)
+    :エラーを表示;
+    stop
+  endif
+  if (複数workflowかつ--all未指定?) then (はい)
+    :workflowを選択\n1つ・全て(a)・終了(q);
+    if (終了?) then (はい)
+      stop
+    else (続行)
+    endif
+  else (いいえ)
+    :対象workflowを選択;
+  endif
+  if (複数workflowを全て選択し\n-f指定あり?) then (はい)
+    :警告を表示してflashを無効化;
+  else (いいえ)
+  endif
+  :選択した各workflowで\nbuild.shを再帰実行;
+  stop
+else (workflowファイル)
+endif
+
+:workflowの場所とファイルを検証\n(.github/workflows);
+:mikefarah/yq v4を確認;
+:config_pathとbuild_matrix_pathを読み取る;
+:config・build matrix・west.ymlを解決;
+if (必須ファイルと値が有効?) then (はい)
+else (いいえ)
+  :エラーを表示;
+  stop
+endif
+
+:west.ymlとimportされたmanifestから\nmodule一覧を読み取る;
+while (未処理のmoduleが残っている?) is (はい)
+  :moduleのURL・remote・revision・\nimport設定を解決;
+  if (--update指定?) then (はい)
+    if (module checkoutが存在?) then (はい)
+      :既存checkoutを使用;
+    else (いいえ)
+      :manifestのURLからclone;
+    endif
+    :manifest URLと一致するremoteを再利用\nなければmanifest名で追加し、revisionをfetch;
+    if (remoteに接続できない?) then (はい)
+      :ローカルrevision、次に該当する\nWest auto-cacheを確認;
+      if (revisionが見つかった?) then (はい)
+      else (いいえ)
+        :エラーを表示;
+        stop
+      endif
+    else (いいえ)
+    endif
+  else (いいえ)
+  endif
+  :module pathをZMK_EXTRA_MODULESへ追加;
+  if (manifestが別のmanifestをimport?) then (はい)
+    :import先のmoduleを処理待ちに追加;
+  else (いいえ)
+  endif
+endwhile (いいえ)
+
+:config repoにzephyr/module.ymlの\nbuild.cmakeがあればmoduleに追加;
+:manifestからZMKとZephyrのrevisionを読む;
+
+if (--update指定?) then (はい)
+  :ZMK manifest URLに一致するremoteを再利用\nなければmanifest名で追加してcheckout;
+  if (remoteに接続できない?) then (はい)
+    :ローカルrevision、次に該当する\nWest auto-cacheを確認;
+    if (revisionが見つかった?) then (はい)
+    else (いいえ)
+      :エラーを表示;
+      stop
+    endif
+  else (いいえ)
+  endif
+  :Zephyrを直接宣言するconfig manifest、\nなければZMK app manifestを使用;
+else (いいえ)
+  if (初期化済みWest workspaceが存在?) then (はい)
+    :active manifestにZephyrがあれば使用、\nなければZMK app manifestを使用;
+  else (いいえ)
+    :エラーを表示し-uを案内;
+    stop
+  endif
+endif
+
+:Zephyr checkout pathとrevisionを解決;
+if (--update指定かつZephyr checkoutあり?) then (はい)
+  :Zephyr manifest URLに一致するremoteを再利用\nなければmanifest名で追加;
+endif
+
+:Zephyr revisionに対応する\n仮想環境を確認;
+if (仮想環境が存在?) then (はい)
+else (いいえ)
+  if (--update指定?) then (はい)
+    :revision別Python仮想環境を作成;
+  else (いいえ)
+    :エラーを表示し-uを案内;
+    stop
+  endif
+endif
+:仮想環境をactivateしてwestを確認;
+if (westが利用可能?) then (はい)
+else (いいえ)
+  :エラーを表示し-uを案内;
+  stop
+endif
+
+if (--update指定?) then (はい)
+  if (West workspaceの初期化が必要?) then (はい)
+    :zmk/appから初期化;
+  endif
+  :local West cacheとnarrow modeを設定;
+  :manifest pathをappに設定してwest update;
+  note right
+    offline fallbackが有効なら、
+    一致するcache URLをlocalへredirect
+  end note
+  if (config manifestがZephyrを宣言?) then (はい)
+    :manifest pathをconfigに変更して\nZephyrをupdate;
+  endif
+  :manifest pathをappに戻す;
+else (いいえ)
+  :west updateを省略;
+endif
+
+:Zephyr checkoutを検証;
+if (dependency markerがZephyr commitと一致?) then (はい)
+else (いいえ)
+  if (--update指定?) then (はい)
+    :ZephyrをexportしてPython依存関係を導入;
+    note right
+      Zephyr 4以降: west packages pip --install
+      それ以前: requirements-base/extras
+      setuptools<81も導入
+    end note
+    :dependency markerを保存;
+  else (いいえ)
+    :エラーを表示し-uを案内;
+    stop
+  endif
+endif
+
+:Zephyr SDK versionを読み取り検証\n(SDK_VERSION、なければ0.16.3);
+if (SDK install directoryが存在?) then (はい)
+  if (setup.shが実行可能?) then (はい)
+  else (いいえ)
+    :不完全なSDKとしてエラー;
+    stop
+  endif
+else (いいえ)
+  if (--update指定かつmacOS?) then (はい)
+    :SDK archiveとchecksumをdownload;
+    :checksumを検証し、展開してsetup.sh実行;
+    if (SDK setup成功?) then (はい)
+    else (いいえ)
+      :エラーを表示;
+      stop
+    endif
+  else (いいえ)
+    :エラーを表示し-uを案内;
+    stop
+  endif
+endif
+
+:build matrixのinclude listを読み取る;
+if (有効なtargetがある?) then (はい)
+else (いいえ)
+  :エラーを表示;
+  stop
+endif
+if (複数targetかつ--all未指定?) then (はい)
+  :targetを選択\n1つ・全て(a)・終了(q);
+  if (終了?) then (はい)
+    stop
+  else (続行)
+  endif
+else (いいえ)
+  :--allなら全target、そうでなければ\n唯一のtargetを選択;
+endif
+
+while (選択したtargetが残っている?) is (はい)
+  :board・shield・snippet・artifact name・\ncmake-argsを読み取る;
+  :ZMK_CONFIGとmodule rootを含む\nwest build commandを組み立てる;
+  if (-p指定?) then (はい)
+    :west build -p alwaysを追加;
+  endif
+  if (-q指定?) then (はい)
+    :quiet optionを追加;
+  endif
+  :west buildを実行;
+  if (-f指定?) then (はい)
+    :重複を避けてfirmware build directoryを記録;
+  endif
+endwhile (いいえ)
+
+if (-f指定?) then (はい)
+  if (targetを1つだけ選択?) then (はい)
+    :対応するfirmwareを自動選択;
+  else (全targetまたは複数firmware)
+    :flashするfirmwareを選択\nまたは終了(q);
+    if (終了?) then (はい)
+      stop
+    else (選択済み)
+    endif
+  endif
+  :bootloaderを最大10秒待機;
+  if (bootloaderを検出?) then (はい)
+    :west flashを実行;
+  else (いいえ)
+    :エラーを表示;
+    stop
+  endif
+endif
+
+:Completedを表示;
+stop
+@enduml

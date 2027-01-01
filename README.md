@@ -32,8 +32,8 @@ zmk-projects/
 - `modules/` contains ZMK/Zephyr module repositories referenced by the
   configuration's West manifest, including modules in imported manifests.
   `build.sh --update` clones missing modules. For existing repositories, it
-  adds the manifest remote if needed, fetches the specified revision, and
-  checks it out.
+  reuses a remote with the manifest URL when available, otherwise adds the
+  manifest remote, then fetches and checks out the specified revision.
 - `zmk/` must contain the ZMK source checkout before running the build script.
   The script does not clone this initial source checkout.
 
@@ -89,6 +89,9 @@ For example, provision/update the environment and build a project:
 ```
 ./tools/build.sh --update config/zmk-config-dotmatrix40W
 ```
+
+See the [build process diagram](tools/build-flow.svg)
+([PlantUML source](tools/build-flow.puml)).
 
 ## How `build.sh` selects and builds targets
 
@@ -151,12 +154,14 @@ activated for the build even when `--update` is not specified.
    file is absent). If that SDK is not already installed under `zephyr-sdk/`,
    it downloads, verifies, and installs it.
 
-For the ZMK checkout and existing module repositories, `--update` checks the
-configured remote first. If the remote cannot be queried or fetched, it looks
-for the requested revision in the existing local checkout and then in the
-matching repository's West cache. It reports an error if the revision is
-unavailable in both places. A reachable remote that does not contain the
-requested revision does not trigger this fallback. Once activated,
+For the ZMK checkout and existing module repositories, `--update` uses the
+manifest remote when it exists in the checkout. If not, it reuses another
+remote with the same URL, such as `origin`, or adds the manifest remote if no
+match exists. If that remote cannot be queried or fetched, it looks for the
+requested revision in the existing local checkout and then in the matching
+repository's West cache. It reports an error if the revision is unavailable in
+both places. A reachable remote that does not contain the requested revision
+does not trigger this fallback. Once activated,
 `west update` uses matching local West caches instead of synchronizing them
 from their remotes. The requested revisions must already exist in those caches,
 and any module that is not already present under `modules/` still requires
