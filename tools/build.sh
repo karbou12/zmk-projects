@@ -1302,6 +1302,7 @@ flash_firmware() {
     local BOOTLOADER_DIRS=(
         "/Volumes/NO NAME"
         "/Volumes/XIAO-SENSE"
+        "/Volumes/DOTMTRX40W"
     )
 
     if [ "${firmware_count}" -eq 0 ]; then
